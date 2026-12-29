@@ -323,7 +323,7 @@ desfire_key   = "" # Supply via SecureString prompt at deploy time</code></pre>
 
           <li class="step">
             <h3>Deploy remotely over WinRM HTTPS</h3>
-            <p>Build <code>web/dist/</code> first, then run <code>deploy-remote.ps1</code>. Use <code>-KioskCredential</code> or interactive <code>SecureString</code> prompts for credentials and <code>desfire_key</code>.</p>
+            <p>Downloads and SHA256-verifies the latest GitHub release automatically (no Go or Node.js toolchain needed on the admin host). Pass <code>-Version "v0.1.0"</code>, <code>-ExePath</code>, or <code>-LocalBuild</code> to override, and use <code>-KioskCredential</code> or interactive <code>SecureString</code> prompts for credentials and <code>desfire_key</code>.</p>
             <div class="copyable">
               <span class="copy">
                 <button type="button" class="copy-button" command="--copy" commandfor="cmd-deploy" aria-label="Copy remote deploy PowerShell command">

@@ -184,10 +184,10 @@ Deploy to one or more COWs over WinRM with an existing Active Directory account 
     -SkipReboot
 ```
 
-Build `web/dist/` first (`npm --prefix web ci && npm --prefix web run build`) before running `deploy-remote.ps1`, since it runs `go build`. Pass `-KioskCredential` (or use the interactive `SecureString` prompts) for the kiosk password and DESFire key.
+By default, `deploy-remote.ps1` downloads and SHA256-verifies the latest GitHub release (`cow-fus_<tag>_windows_amd64.zip` + `checksums.txt`), so no Go or Node.js toolchain is required on the admin workstation. Pass `-Version "v0.1.0"` to pin a release, `-ExePath <path>` to deploy a prebuilt binary, or `-LocalBuild` to run `go build` locally (requires `web/dist/` built first via `npm --prefix web ci && npm --prefix web run build`). Pass `-KioskCredential` (or use the interactive `SecureString` prompts) for the kiosk password and DESFire key.
 
 `deploy-remote.ps1` automates:
-1. Building `cow-fus.exe` locally, stopping any existing `cow-fus` service/processes.
+1. Downloading and SHA256-verifying `cow-fus.exe` from the latest GitHub release (or using `-Version` / `-ExePath` / `-LocalBuild`), then stopping any existing `cow-fus` service/processes.
 2. Ensuring **Secondary Logon (`seclogon`)** and **Windows Smart Card (`SCardSvr`)** are running and set to Automatic.
 3. Copying `cow-fus.exe` (when SHA256 changes), encrypting `desfire_key` with machine-scoped DPAPI (`cow-fus-desfire-v1`), writing `C:\ProgramData\cow-fus\cow-fus.toml`, and locking down ACLs.
 4. Configuring Windows Autologon via the `DefaultPassword` LSA secret (`advapi32.dll`, memory zeroed after use) and Winlogon registry keys.

@@ -4,7 +4,7 @@
     and configures Windows Autologon for an existing Active Directory user.
 
 .DESCRIPTION
-    1. Ensures cow-fus.exe exists locally (building with go build).
+    1. Downloads and SHA256-verifies cow-fus.exe from the latest GitHub release zip (or builds locally with -LocalBuild / uses -ExePath).
     2. Resolves the existing AD kiosk account and credentials.
     3. Connects to the remote computer(s) over PowerShell Remoting (WinRM).
     4. Stops any existing cow-fus service and processes.
@@ -13,12 +13,16 @@
     7. Configures folder permissions and installs/starts the cow-fus service.
 
 .EXAMPLE
-    # Deploy using AD user AZO\kioskuser (prompts securely for password)
+    # Deploy latest GitHub release using AD user AZO\cow-user (prompts securely for password)
     .\scripts\deploy-remote.ps1 -ComputerName "CWICT1" -Credential (Get-Credential) -KioskUser "AZO\cow-user" -UseSSL -SkipReboot
 
 .EXAMPLE
-    # Deploy passing a PSCredential object for the kiosk user over WinRM HTTPS
-    .\scripts\deploy-remote.ps1 -ComputerName "CWICT1" -Credential (Get-Credential) -KioskCredential (Get-Credential) -UseSSL
+    # Deploy a pinned GitHub release version over WinRM HTTPS
+    .\scripts\deploy-remote.ps1 -ComputerName "COW01" -Version "v0.1.0" -Credential (Get-Credential) -KioskCredential (Get-Credential) -UseSSL
+
+.EXAMPLE
+    # Build cow-fus.exe locally (requires web/dist built first) instead of downloading a release
+    .\scripts\deploy-remote.ps1 -ComputerName "CWICT1" -LocalBuild -Credential (Get-Credential) -KioskCredential (Get-Credential) -UseSSL
 #>
 [CmdletBinding()]
 param(
@@ -29,6 +33,9 @@ param(
 
     [string]$ExePath = "",
     [string]$ConfigPath = "",
+    [string]$Repo = "pjlammertyn/cow-fus",
+    [string]$Version = "latest",
+    [switch]$LocalBuild,
 
     [switch]$Windowed,
     [switch]$SkipReboot,
@@ -44,34 +51,104 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Path $PSScriptRoot -Parent
-if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $ExePath = Join-Path $RepoRoot "cow-fus.exe"
-} elseif (-not [System.IO.Path]::IsPathRooted($ExePath)) {
-    $ExePath = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ExePath))
-}
-
 if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
     $ConfigPath = Join-Path $RepoRoot "cow-fus.toml"
 } elseif (-not [System.IO.Path]::IsPathRooted($ConfigPath)) {
     $ConfigPath = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ConfigPath))
 }
 
-# --- 1. Build cow-fus.exe and verify config exists locally ---
-Write-Host "Building $ExePath locally..." -ForegroundColor Cyan
-Push-Location $RepoRoot
+$TempReleaseDir = $null
 try {
-    go build -o $ExePath .
-    if ($LASTEXITCODE -ne 0) {
-        throw "go build failed"
-    }
-} finally {
-    Pop-Location
-}
+# --- 1. Verify config exists and resolve cow-fus.exe (GitHub release, -ExePath, or -LocalBuild) ---
 if (-not (Test-Path $ConfigPath)) {
     throw "Configuration file not found: $ConfigPath"
 }
 
-$ResolvedExe = (Resolve-Path $ExePath).Path
+if ($LocalBuild) {
+    if ([string]::IsNullOrWhiteSpace($ExePath)) {
+        $ExePath = Join-Path $RepoRoot "cow-fus.exe"
+    } elseif (-not [System.IO.Path]::IsPathRooted($ExePath)) {
+        $ExePath = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ExePath))
+    }
+    Write-Host "Building $ExePath locally..." -ForegroundColor Cyan
+    Push-Location $RepoRoot
+    try {
+        go build -o $ExePath .
+        if ($LASTEXITCODE -ne 0) {
+            throw "go build failed"
+        }
+    } finally {
+        Pop-Location
+    }
+    $ResolvedExe = (Resolve-Path $ExePath).Path
+} elseif (-not [string]::IsNullOrWhiteSpace($ExePath)) {
+    if (-not [System.IO.Path]::IsPathRooted($ExePath)) {
+        $ExePath = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ExePath))
+    }
+    if (-not (Test-Path $ExePath)) {
+        throw "Executable not found: $ExePath"
+    }
+    $ResolvedExe = (Resolve-Path $ExePath).Path
+    Write-Host "Using local executable: $ResolvedExe" -ForegroundColor Cyan
+} else {
+    if ($Repo -notmatch '^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$') {
+        throw "Invalid Repo '$Repo': expected 'owner/name'."
+    }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    } catch {}
+
+    $headers = @{ "User-Agent" = "cow-fus-deploy" }
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+        $headers["Authorization"] = "Bearer $env:GITHUB_TOKEN"
+    }
+
+    if ([string]::IsNullOrWhiteSpace($Version) -or $Version -eq "latest") {
+        Write-Host "Fetching latest release metadata from https://github.com/$Repo ..." -ForegroundColor Cyan
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers
+        $tag = [string]$release.tag_name
+    } else {
+        $tag = $Version.Trim()
+    }
+
+    if ([string]::IsNullOrWhiteSpace($tag) -or ($tag -notmatch '^[a-zA-Z0-9._+-]+$')) {
+        throw "Invalid release tag '$tag'."
+    }
+
+    $archiveName  = "cow-fus_${tag}_windows_amd64.zip"
+    $zipUrl       = "https://github.com/$Repo/releases/download/$tag/$archiveName"
+    $checksumUrl  = "https://github.com/$Repo/releases/download/$tag/checksums.txt"
+
+    $TempReleaseDir = Join-Path ([System.IO.Path]::GetTempPath()) ("cow-fus-release-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $TempReleaseDir | Out-Null
+    $zipPath      = Join-Path $TempReleaseDir $archiveName
+    $checksumPath = Join-Path $TempReleaseDir "checksums.txt"
+    $extractDir   = Join-Path $TempReleaseDir "extracted"
+
+    Write-Host "Downloading $zipUrl ..." -ForegroundColor Cyan
+    Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -Headers $headers -UseBasicParsing
+    Write-Host "Downloading $checksumUrl ..." -ForegroundColor Cyan
+    Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumPath -Headers $headers -UseBasicParsing
+
+    $checksumContent = Get-Content -Path $checksumPath -Raw -Encoding UTF8
+    $hashPattern = "(?im)^([0-9a-f]{64})\s+\*?$([regex]::Escape($archiveName))\s*$"
+    if ($checksumContent -notmatch $hashPattern) {
+        throw "Checksum entry for '$archiveName' not found in checksums.txt."
+    }
+    $expectedHash = $Matches[1].ToLowerInvariant()
+    $actualHash   = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $expectedHash) {
+        throw "SHA256 mismatch for $archiveName (expected $expectedHash, got $actualHash)."
+    }
+
+    Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+    $extractedExe = Join-Path $extractDir "cow-fus.exe"
+    if (-not (Test-Path $extractedExe)) {
+        throw "cow-fus.exe not found inside $archiveName."
+    }
+    $ResolvedExe = (Resolve-Path $extractedExe).Path
+    Write-Host "Verified release $tag ($archiveName, SHA256 $actualHash)." -ForegroundColor Green
+}
 $TomlContent = Get-Content -Path $ConfigPath -Raw -Encoding UTF8
 
 # On remote machines, default windowed = false unless -Windowed was explicitly passed
@@ -475,5 +552,10 @@ public static class Win32LsaAutologonSecure {
         }
     } finally {
         Remove-PSSession -Session $Session -ErrorAction SilentlyContinue
+    }
+}
+} finally {
+    if ($TempReleaseDir -and (Test-Path $TempReleaseDir)) {
+        Remove-Item -Path $TempReleaseDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
