@@ -28,7 +28,8 @@ param(
     [switch]$RevertHardening,
     [switch]$SkipReboot,
     [switch]$UseSSL,
-    [string]$KioskUser = "CowKiosk"
+    [string]$KioskUser = "CowKiosk",
+    [string]$LockUser = "CowLockUI"
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,9 +37,12 @@ $ErrorActionPreference = "Stop"
 if ($KioskUser -and (($KioskUser -in @(".", "..")) -or ($KioskUser -notmatch '^[a-zA-Z0-9._-]+$'))) {
     throw "Invalid KioskUser '$KioskUser': only alphanumeric, '.', '_', and '-' characters (not '.' or '..') are allowed."
 }
+if ($LockUser -and (($LockUser -in @(".", "..")) -or ($LockUser -notmatch '^[a-zA-Z0-9._-]+$'))) {
+    throw "Invalid LockUser '$LockUser': only alphanumeric, '.', '_', and '-' characters (not '.' or '..') are allowed."
+}
 
 $UninstallBlock = {
-    param($KeepDataFlag, $RevertHardeningFlag, $User)
+    param($KeepDataFlag, $RevertHardeningFlag, $User, $LockAccount)
     $ErrorActionPreference = "Stop"
 
     $BinDirs  = @("C:\Program Files\cow-fus")
@@ -129,6 +133,19 @@ $UninstallBlock = {
         Remove-ItemProperty -Path "$uRoot\Software\Policies\Microsoft\Windows\System" -Name "DisableChangePassword" -ErrorAction SilentlyContinue
     }
 
+    # 4.5 Optionally revert AppLocker hardening policy
+    if ($RevertHardeningFlag) {
+        Write-Host "[$env:COMPUTERNAME] Clearing AppLocker policy (-RevertHardening)..." -ForegroundColor Cyan
+        $tmpPol = Join-Path ([System.IO.Path]::GetTempPath()) ("cow-fus-applocker-revert-" + [Guid]::NewGuid().ToString("N") + ".xml")
+        try {
+            [System.IO.File]::WriteAllText($tmpPol, '<AppLockerPolicy Version="1" />', (New-Object System.Text.UTF8Encoding($false)))
+            Set-AppLockerPolicy -XmlPolicy $tmpPol -ErrorAction SilentlyContinue
+            Write-Host "[$env:COMPUTERNAME] AppLocker policy cleared." -ForegroundColor Green
+        } finally {
+            Remove-Item -Path $tmpPol -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     # 5. Always disable Windows Autologon (Winlogon registry + LSA DefaultPassword secret)
     $Winlogon = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
     $DefUser = (Get-ItemProperty -Path $Winlogon -Name "DefaultUserName" -ErrorAction SilentlyContinue).DefaultUserName
@@ -196,15 +213,16 @@ public static class Win32LsaClear {
     } catch {}
     Write-Host "[$env:COMPUTERNAME] Windows Autologon disabled and LSA secret cleared." -ForegroundColor Green
 
-    # 6. Remove legacy local kiosk user if present
-    if ($User) {
-        if (Get-LocalUser -Name $User -ErrorAction SilentlyContinue) {
-            Write-Host "[$env:COMPUTERNAME] Removing local user '$User' and its profile..." -ForegroundColor Cyan
+    # 6. Remove legacy local kiosk user and isolated lock-UI account if present
+    foreach ($acctName in @($User, $LockAccount)) {
+        if (-not $acctName) { continue }
+        if (Get-LocalUser -Name $acctName -ErrorAction SilentlyContinue) {
+            Write-Host "[$env:COMPUTERNAME] Removing local user '$acctName' and its profile..." -ForegroundColor Cyan
 
             # Log off any active session for this user so the profile is not locked
             $quserOut = cmd.exe /c "quser 2>nul"
             foreach ($line in $quserOut) {
-                if ($line -match "^\s*>?\s*$([regex]::Escape($User))\s+(?:\S+\s+)?(\d+)\s+") {
+                if ($line -match "^\s*>?\s*$([regex]::Escape($acctName))\s+(?:\S+\s+)?(\d+)\s+") {
                     $sessId = $Matches[1]
                     cmd.exe /c "logoff $sessId >nul 2>&1"
                     Start-Sleep -Seconds 1
@@ -213,21 +231,21 @@ public static class Win32LsaClear {
 
             # Remove Win32_UserProfile if registered
             try {
-                $Account = New-Object System.Security.Principal.NTAccount($User)
+                $Account = New-Object System.Security.Principal.NTAccount($acctName)
                 $Sid = $Account.Translate([System.Security.Principal.SecurityIdentifier]).Value
                 Get-CimInstance -ClassName Win32_UserProfile -Filter "SID='$Sid'" -ErrorAction SilentlyContinue |
                     Remove-CimInstance -ErrorAction SilentlyContinue
             } catch {}
 
-            Remove-LocalUser -Name $User -ErrorAction SilentlyContinue
+            Remove-LocalUser -Name $acctName -ErrorAction SilentlyContinue
 
-            $UserProfileDir = "C:\Users\$User"
+            $UserProfileDir = "C:\Users\$acctName"
             if (Test-Path $UserProfileDir) {
                 & takeown.exe /f $UserProfileDir /r /d y 2>$null | Out-Null
                 & icacls.exe $UserProfileDir /grant "*S-1-5-32-544:(OI)(CI)F" /t /q 2>$null | Out-Null
                 Remove-Item -Path $UserProfileDir -Recurse -Force -ErrorAction SilentlyContinue
             }
-            Write-Host "[$env:COMPUTERNAME] Local user '$User' removed." -ForegroundColor Green
+            Write-Host "[$env:COMPUTERNAME] Local user '$acctName' removed." -ForegroundColor Green
         }
     }
 
@@ -237,7 +255,7 @@ public static class Win32LsaClear {
 foreach ($Target in $ComputerName) {
     if ($Target -in @("localhost", "127.0.0.1", ".", $env:COMPUTERNAME)) {
         Write-Host "`n=== Uninstalling cow-fus locally ($env:COMPUTERNAME) ===" -ForegroundColor Cyan
-        & $UninstallBlock $KeepData.IsPresent $RevertHardening.IsPresent $KioskUser
+        & $UninstallBlock $KeepData.IsPresent $RevertHardening.IsPresent $KioskUser $LockUser
     } else {
         Write-Host "`n=== Uninstalling cow-fus from $Target ===" -ForegroundColor Cyan
         $SessParams = @{ ComputerName = $Target }
@@ -251,7 +269,7 @@ foreach ($Target in $ComputerName) {
         }
         $Session = New-PSSession @SessParams
         try {
-            Invoke-Command -Session $Session -ScriptBlock $UninstallBlock -ArgumentList $KeepData.IsPresent, $RevertHardening.IsPresent, $KioskUser
+            Invoke-Command -Session $Session -ScriptBlock $UninstallBlock -ArgumentList $KeepData.IsPresent, $RevertHardening.IsPresent, $KioskUser, $LockUser
             if (-not $SkipReboot) {
                 Invoke-Command -Session $Session -ScriptBlock {
                     Write-Host "[$env:COMPUTERNAME] Rebooting remote computer..." -ForegroundColor Cyan

@@ -283,15 +283,9 @@ func screenResolution() (int, int) {
 	return int(w), int(h)
 }
 
-// grantInteractiveAccess adds a scoped ACE for INTERACTIVE (S-1-5-4) to a window
-// station or desktop handle, excluding WRITE_DAC, WRITE_OWNER, DELETE, and
-// DESKTOP_SWITCHDESKTOP so interactive processes cannot switch desktops or alter DACLs.
-func grantInteractiveAccess(h uintptr, mask windows.ACCESS_MASK) {
-	if h == 0 {
-		return
-	}
-	interactive, err := windows.CreateWellKnownSid(windows.WinInteractiveSid)
-	if err != nil {
+// grantSIDAccess adds a scoped ACE for sid to a window station or desktop handle.
+func grantSIDAccess(h uintptr, sid *windows.SID, mask windows.ACCESS_MASK) {
+	if h == 0 || sid == nil {
 		return
 	}
 	sd, err := windows.GetSecurityInfo(windows.Handle(h), windows.SE_WINDOW_OBJECT, windows.DACL_SECURITY_INFORMATION)
@@ -305,8 +299,8 @@ func grantInteractiveAccess(h uintptr, mask windows.ACCESS_MASK) {
 		Inheritance:       windows.NO_INHERITANCE,
 		Trustee: windows.TRUSTEE{
 			TrusteeForm:  windows.TRUSTEE_IS_SID,
-			TrusteeType:  windows.TRUSTEE_IS_WELL_KNOWN_GROUP,
-			TrusteeValue: windows.TrusteeValueFromSID(interactive),
+			TrusteeType:  windows.TRUSTEE_IS_UNKNOWN,
+			TrusteeValue: windows.TrusteeValueFromSID(sid),
 		},
 	}}, oldDacl)
 	if err != nil {
@@ -314,19 +308,42 @@ func grantInteractiveAccess(h uintptr, mask windows.ACCESS_MASK) {
 	}
 	if err := windows.SetSecurityInfo(windows.Handle(h), windows.SE_WINDOW_OBJECT,
 		windows.DACL_SECURITY_INFORMATION, nil, nil, newDacl, nil); err != nil {
-		log.Printf("helper: grant INTERACTIVE access: %v", err)
+		log.Printf("helper: grant SID %s access: %v", sid.String(), err)
 	}
+}
+
+// grantInteractiveAccess adds a scoped ACE for INTERACTIVE (S-1-5-4) to a window
+// station or desktop handle, excluding WRITE_DAC, WRITE_OWNER, DELETE,
+// DESKTOP_HOOKCONTROL, journal rights, and DESKTOP_SWITCHDESKTOP.
+func grantInteractiveAccess(h uintptr, mask windows.ACCESS_MASK) {
+	if h == 0 {
+		return
+	}
+	interactive, err := windows.CreateWellKnownSid(windows.WinInteractiveSid)
+	if err != nil {
+		return
+	}
+	grantSIDAccess(h, interactive, mask)
 }
 
 // protectLockDesktopDACL applies a Protected DACL to CowLock granting full access only
 // to SYSTEM and Administrators, restricting OWNER RIGHTS (OW) to READ_CONTROL, and
-// granting INTERACTIVE only minimal desktop access (excluding DESKTOP_HOOKCONTROL,
-// DESKTOP_JOURNALRECORD, DESKTOP_JOURNALPLAYBACK, DESKTOP_SWITCHDESKTOP, and WRITE_DAC).
-func protectLockDesktopDACL(h uintptr) {
+// granting access exclusively to lockSID when configured (falling back to minimal
+// INTERACTIVE access without hook/journal/switch rights when no lock user is set).
+func protectLockDesktopDACL(h uintptr, lockSID string) {
 	if h == 0 {
 		return
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)(A;;0x000200C7;;;IU)")
+	clientTrustee := "IU"
+	if s := strings.TrimSpace(lockSID); s != "" {
+		if _, err := windows.StringToSid(s); err == nil {
+			clientTrustee = s
+		} else {
+			log.Printf("helper: invalid COW_FUS_LOCK_SID %q: %v", s, err)
+		}
+	}
+	sddl := "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)(A;;0x000200C7;;;" + clientTrustee + ")"
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return
 	}
@@ -406,16 +423,21 @@ type desktops struct {
 	want      atomic.Value // string: "lock" | "default"
 }
 
-func openDesktops() (*desktops, error) {
+func openDesktops(lockSID string) (*desktops, error) {
 	if winsta, _, _ := pGetProcessWinSta.Call(); winsta != 0 {
 		grantInteractiveAccess(winsta, winstaClientAccess)
+		if s := strings.TrimSpace(lockSID); s != "" {
+			if sid, err := windows.StringToSid(s); err == nil {
+				grantSIDAccess(winsta, sid, winstaClientAccess)
+			}
+		}
 	}
 	l, _, e := pCreateDesktop.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(lockDesktopName))),
 		0, 0, 0, genericAll, 0)
 	if l == 0 {
 		return nil, e
 	}
-	protectLockDesktopDACL(l)
+	protectLockDesktopDACL(l, lockSID)
 	d, _, e := pOpenDesktop.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Default"))),
 		0, 0, genericAll)
 	if d == 0 {
@@ -478,6 +500,8 @@ func (d *desktops) enforceLoop() {
 func runHelper(args []string) {
 	envTok := os.Getenv("COW_FUS_HELPER_TOKEN")
 	_ = os.Unsetenv("COW_FUS_HELPER_TOKEN")
+	lockSID := strings.TrimSpace(os.Getenv("COW_FUS_LOCK_SID"))
+	_ = os.Unsetenv("COW_FUS_LOCK_SID")
 
 	fs := flag.NewFlagSet("helper", flag.ExitOnError)
 	server := fs.String("server", "http://127.0.0.1:8765", "service address")
@@ -498,7 +522,7 @@ func runHelper(args []string) {
 		}
 	}
 
-	ds, err := openDesktops()
+	ds, err := openDesktops(lockSID)
 	if err != nil {
 		log.Fatalf("helper: desktops: %v", err)
 	}

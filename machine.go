@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"html"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -45,14 +46,16 @@ type event struct {
 }
 
 type DesfireConfig struct {
-	Key    string // 16-byte AES key (32 hex chars)
-	AID    string // 3-byte hex Application ID (e.g. "EE0003" or "F55000")
-	KeyNo  uint8  // Key number inside the application (default: 1)
-	FileNo uint8  // File number to read (default: 1)
-	Offset uint32 // Byte offset inside the file (default: 0)
-	Length uint32 // Number of bytes to read (default: 3)
-	Format string // "binary_be" | "binary_le" | "packed_bcd" | "ascii"
-	Digits int    // Zero-pad output to N digits (0 = strip leading zeros)
+	Key       string // 16-byte AES key (32 hex chars; master key when Diversify=true)
+	AID       string // 3-byte hex Application ID (e.g. "EE0003" or "F55000")
+	KeyNo     uint8  // Key number inside the application (default: 1)
+	FileNo    uint8  // File number to read (default: 1)
+	Offset    uint32 // Byte offset inside the file (default: 0)
+	Length    uint32 // Number of bytes to read (default: 3)
+	Format    string // "binary_be" | "binary_le" | "packed_bcd" | "ascii"
+	Digits    int    // Zero-pad output to N digits (0 = strip leading zeros)
+	Diversify bool   // Derive per-card AES-128 key via NXP AN10922 (M = UID || AID || SystemID)
+	SystemID  string // Optional AN10922 system identifier (UTF-8 or "hex:<bytes>")
 }
 
 type Config struct {
@@ -76,13 +79,18 @@ type Config struct {
 	Debug         bool          // show live scrollable debug log panel on login and menu screens
 	T1            time.Duration // idle -> lock screen
 	T2            time.Duration // locked this long -> full reset
-	CloseGrace    time.Duration // how long the app gets to exit cleanly
-	ProfileRoot   string
+	CloseGrace      time.Duration // how long the app gets to exit cleanly
+	ProfileRoot     string
+	LockUser        string        // Optional dedicated local Windows account for CowLock browser
+	LockPassword    string        // Password for LockUser (DPAPI-protected in cow-fus.toml)
+	LockProfileRoot string        // Profile root for LockUser (isolated from kiosk account)
+	ShiftTTL        time.Duration // Shift credential cache TTL (0 = disable cache)
 }
 
 type browser struct {
-	job     *Job
-	profile string
+	job         *Job
+	profile     string
+	profileRoot string
 }
 
 type Machine struct {
@@ -418,9 +426,7 @@ func (m *Machine) resetForUserSwitch(reason string) {
 	m.idp.Logout("")
 	m.stopBrowser(&m.work)
 	m.stopBrowser(&m.screen)
-	if err := wipeChildren(m.cfg.ProfileRoot); err != nil {
-		logf("WARNING: profile wipe incomplete: %v", err)
-	}
+	m.wipeAllProfiles()
 	m.closeExplorer()
 	m.closeOtherApps()
 	if m.cfg.SSOEHR {
@@ -479,9 +485,7 @@ func (m *Machine) reset(reason string) {
 	m.idp.Logout("")
 	m.stopBrowser(&m.work)
 	m.stopBrowser(&m.screen)
-	if err := wipeChildren(m.cfg.ProfileRoot); err != nil {
-		logf("WARNING: profile wipe incomplete: %v", err)
-	}
+	m.wipeAllProfiles()
 	m.closeExplorer()
 	if reason != "startup" {
 		m.closeOtherApps()
@@ -552,7 +556,7 @@ func (m *Machine) shutdown() {
 	m.stopBrowser(&m.screen)
 	m.closeExplorer()
 	m.idp.Logout("")
-	_ = wipeChildren(m.cfg.ProfileRoot)
+	m.wipeAllProfiles()
 	m.helperJob.Kill()
 }
 
@@ -918,7 +922,31 @@ func (m *Machine) ehrLogout() error {
 	return nil
 }
 
+func (m *Machine) wipeAllProfiles() {
+	if err := wipeChildren(m.cfg.ProfileRoot); err != nil {
+		logf("WARNING: profile wipe incomplete: %v", err)
+	}
+	if m.cfg.LockProfileRoot != "" && filepath.Clean(m.cfg.LockProfileRoot) != filepath.Clean(m.cfg.ProfileRoot) {
+		if err := wipeChildren(m.cfg.LockProfileRoot); err != nil {
+			logf("WARNING: lock profile wipe incomplete: %v", err)
+		}
+	}
+}
+
+func writeLaunchFile(prof, target string) (string, error) {
+	launchPath := filepath.Join(prof, "launch.html")
+	body := `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=` + html.EscapeString(target) + `">`
+	if err := os.WriteFile(launchPath, []byte(body), 0o600); err != nil {
+		return "", err
+	}
+	slash := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(launchPath)), "/")
+	return (&url.URL{Scheme: "file", Path: "/" + slash}).String(), nil
+}
+
 func (m *Machine) spawnBrowser(job *Job, args []string, desktop string, lockScreen bool) (uint32, error) {
+	if lockScreen && m.cfg.LockUser != "" && m.cfg.LockPassword != "" && !m.sp.Debug() {
+		return m.sp.StartAsLocalUser(job, m.cfg.Browser, args, desktop, m.cfg.LockUser, m.cfg.LockPassword)
+	}
 	if !lockScreen && m.adUsername() != "" && m.ownerPass != "" {
 		// Launch the work browser under the nurse's AD network credentials
 		// so Kerberos / Entra Seamless SSO works automatically.
@@ -930,7 +958,11 @@ func (m *Machine) spawnBrowser(job *Job, args []string, desktop string, lockScre
 }
 
 func (m *Machine) startBrowser(desktop, target string, lockScreen bool) (*browser, error) {
-	prof := filepath.Join(m.cfg.ProfileRoot, randHex(6))
+	profRoot := m.cfg.ProfileRoot
+	if lockScreen && m.cfg.LockUser != "" && m.cfg.LockProfileRoot != "" {
+		profRoot = m.cfg.LockProfileRoot
+	}
+	prof := filepath.Join(profRoot, randHex(6))
 	defDir := filepath.Join(prof, "Default")
 	if err := os.MkdirAll(defDir, 0o700); err != nil {
 		return nil, err
@@ -938,17 +970,23 @@ func (m *Machine) startBrowser(desktop, target string, lockScreen bool) (*browse
 	// Disable Edge's "Save password?" and "Translate page" prompts in the throwaway profile.
 	_ = os.WriteFile(filepath.Join(defDir, "Preferences"),
 		[]byte(`{"credentials_enable_service":false,"profile":{"password_manager_enabled":false},"translate":{"enabled":false}}`), 0o600)
-	args := m.browserArgs(prof, target, lockScreen)
+	launchTarget, err := writeLaunchFile(prof, target)
+	if err != nil {
+		_ = safeRemoveChild(profRoot, filepath.Base(prof))
+		return nil, err
+	}
+	args := m.browserArgs(prof, launchTarget, lockScreen)
 	job, err := NewJob()
 	if err != nil {
+		_ = safeRemoveChild(profRoot, filepath.Base(prof))
 		return nil, err
 	}
 	if _, err := m.spawnBrowser(job, args, desktop, lockScreen); err != nil {
 		job.Kill()
-		_ = safeRemoveChild(m.cfg.ProfileRoot, filepath.Base(prof))
+		_ = safeRemoveChild(profRoot, filepath.Base(prof))
 		return nil, err
 	}
-	return &browser{job: job, profile: prof}, nil
+	return &browser{job: job, profile: prof, profileRoot: profRoot}, nil
 }
 
 func (m *Machine) stopBrowser(slot **browser) {
@@ -958,7 +996,11 @@ func (m *Machine) stopBrowser(slot **browser) {
 	}
 	*slot = nil
 	b.job.Kill()
-	if err := safeRemoveChild(m.cfg.ProfileRoot, filepath.Base(b.profile)); err != nil {
+	root := b.profileRoot
+	if root == "" {
+		root = m.cfg.ProfileRoot
+	}
+	if err := safeRemoveChild(root, filepath.Base(b.profile)); err != nil {
 		logf("WARNING: could not delete profile %s: %v", b.profile, err)
 	}
 }
@@ -1120,6 +1162,13 @@ func (m *Machine) bringUpHelper() bool {
 			args = append(args, "-debug")
 		}
 		extraEnv := []string{"COW_FUS_HELPER_TOKEN=" + m.hub.token}
+		if m.cfg.LockUser != "" {
+			if sid, err := LookupAccountSIDString(m.cfg.LockUser); err == nil && sid != "" {
+				extraEnv = append(extraEnv, "COW_FUS_LOCK_SID="+sid)
+			} else if err != nil {
+				logf("WARNING: could not resolve lock_user %q SID: %v", m.cfg.LockUser, err)
+			}
+		}
 		if _, err := m.sp.StartHidden(job, m.exe, args, extraEnv, "Default"); err != nil {
 			logf("start helper: %v", err)
 			job.Kill()

@@ -261,3 +261,23 @@ func TestUnknownBadgeDoesNotResetActiveOrLocked(t *testing.T) {
 		t.Fatalf("expected pending enroll badge on locked screen, got uid=%q ok=%v", uid, ok)
 	}
 }
+
+func TestWriteLaunchFile(t *testing.T) {
+	dir := t.TempDir()
+	target := `http://127.0.0.1:8765/authorize?claim=abc&user_hint=a<b`
+	fileURL, err := writeLaunchFile(dir, target)
+	if err != nil {
+		t.Fatalf("writeLaunchFile: %v", err)
+	}
+	if !strings.HasPrefix(fileURL, "file:///") || !strings.HasSuffix(fileURL, "/launch.html") {
+		t.Fatalf("unexpected file URL: %q", fileURL)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "launch.html"))
+	if err != nil {
+		t.Fatalf("read launch.html: %v", err)
+	}
+	body := string(b)
+	if !strings.Contains(body, "abc&amp;user_hint=a&lt;b") {
+		t.Fatalf("launch.html did not escape target URL: %q", body)
+	}
+}

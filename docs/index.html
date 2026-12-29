@@ -126,7 +126,7 @@
           </article>
           <article class="card">
             <h3>12-Hour Shift Credential Cache</h3>
-            <p>Clinicians enter their password once per shift. It stays in memory encrypted with AES-256-GCM (<code>shiftStore</code>) for 12 hours, enabling instant tap-to-lock and tap-to-switch without writing plaintext passwords to disk or logs.</p>
+            <p>Clinicians enter their password once per shift. It stays in memory encrypted with AES-256-GCM (<code>shiftStore</code>) for the configured <code>shift_ttl</code> (default 12h, or <code>0s</code> to disable), re-verifying against AD on unlock with zero plaintext passwords on disk or logs.</p>
           </article>
           <article class="card">
             <h3>Opt-In Badge Self-Enrollment</h3>
@@ -265,7 +265,7 @@
           </article>
           <article class="card">
             <h3>Strict NTFS ACLs &amp; DPAPI Secrets</h3>
-            <p>Disables inheritance on <code>C:\ProgramData\cow-fus</code> and restricts <code>cow-fus.toml</code> to <code>SYSTEM</code> and <code>Administrators</code>. <code>desfire_key</code> values are encrypted with machine-scoped Windows DPAPI (<code>LocalMachine</code>, entropy <code>cow-fus-desfire-v1</code>).</p>
+            <p>Disables inheritance on <code>C:\ProgramData\cow-fus</code>, restricts <code>cow-fus.toml</code> to <code>SYSTEM</code>/<code>Administrators</code>, protects <code>profiles</code>/<code>lock-profiles</code> with <code>RX</code> + inherit-only Modify, supports dedicated <code>lock_user</code> isolation, optional AN10922 DESFire diversification, AppLocker templates, and Authenticode verification in <code>deploy-remote.ps1</code>.</p>
           </article>
         </div>
       </div>
@@ -323,7 +323,7 @@ desfire_key   = "" # Supply via SecureString prompt at deploy time</code></pre>
 
           <li class="step">
             <h3>Deploy remotely over WinRM HTTPS</h3>
-            <p>Downloads and SHA256-verifies the latest GitHub release automatically (no Go or Node.js toolchain needed on the admin host). Pass <code>-Version "v0.1.0"</code>, <code>-ExePath</code>, or <code>-LocalBuild</code> to override, and use <code>-KioskCredential</code> or interactive <code>SecureString</code> prompts for credentials and <code>desfire_key</code>.</p>
+            <p>Downloads and SHA256-verifies the latest GitHub release automatically (no Go or Node.js toolchain needed on the admin host). Supports <code>-Version</code>, <code>-ExpectedSha256</code>, <code>-RequireSignature</code>, <code>-IsolateLockUser</code>, <code>-AppLockerMode AuditOnly|Enforce</code>, <code>-ExePath</code>, and <code>-LocalBuild</code>.</p>
             <div class="copyable">
               <span class="copy">
                 <button type="button" class="copy-button" command="--copy" commandfor="cmd-deploy" aria-label="Copy remote deploy PowerShell command">

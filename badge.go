@@ -461,9 +461,9 @@ func runSmartCardLoop(badgeIDMode string, desfireCfg DesfireConfig, debug bool, 
 							lastBadgeScan = now
 							badgeDebounceMu.Unlock()
 							if badgeIDMode == "desfire" {
-								logf("smartcard read (mode=desfire): badge=%q (%dms)", badgeNum, elapsedMs)
+								logf("smartcard read (mode=desfire): badge=%s (%dms)", maskBadgeID(badgeNum), elapsedMs)
 							} else {
-								logf("smartcard read (mode=uid): UID=%X (%dms)", uid, elapsedMs)
+								logf("smartcard read (mode=uid): UID=%s (%dms)", maskBadgeID(fmt.Sprintf("%X", uid)), elapsedMs)
 							}
 							go onCardScanned(uid, badgeNum)
 						} else {
@@ -757,7 +757,35 @@ func readCardIdentityOnce(hCtx uintptr, readerName *uint16, badgeIDMode string, 
 			return nil, "", fmt.Errorf("desfire_key is missing or invalid")
 		}
 		defer clear(keyBytes)
-		bn, derr := readDesfireBadge(hCard, activeProto, desfireCfg, keyBytes)
+		cardKey := keyBytes
+		if desfireCfg.Diversify {
+			uidResp, uerr := transmitAPDU(hCard, activeProto, []byte{0xFF, 0xCA, 0x00, 0x00, 0x00})
+			if uerr != nil || len(uidResp) < 3 || uidResp[len(uidResp)-2] != 0x90 || uidResp[len(uidResp)-1] != 0x00 {
+				return nil, "", fmt.Errorf("desfire diversification: failed to read card UID")
+			}
+			cardUID := uidResp[:len(uidResp)-2]
+			aidHex := strings.TrimSpace(strings.TrimPrefix(strings.ToUpper(desfireCfg.AID), "0X"))
+			aidBytes, aerr := hex.DecodeString(aidHex)
+			if aerr != nil || len(aidBytes) != 3 {
+				return nil, "", fmt.Errorf("invalid desfire_aid %q", desfireCfg.AID)
+			}
+			sysID, serr := parseDesfireSystemID(desfireCfg.SystemID)
+			if serr != nil {
+				return nil, "", fmt.Errorf("invalid desfire_system_id: %w", serr)
+			}
+			divInput := make([]byte, 0, len(cardUID)+3+len(sysID))
+			divInput = append(divInput, cardUID...)
+			divInput = append(divInput, aidBytes...)
+			divInput = append(divInput, sysID...)
+			derived, derr := diversifyAES128AN10922(keyBytes, divInput)
+			clear(divInput)
+			if derr != nil {
+				return nil, "", fmt.Errorf("desfire key diversification failed: %w", derr)
+			}
+			defer clear(derived)
+			cardKey = derived
+		}
+		bn, derr := readDesfireBadge(hCard, activeProto, desfireCfg, cardKey)
 		if derr != nil {
 			return nil, "", fmt.Errorf("desfire read failed: %w", derr)
 		}
@@ -1116,6 +1144,72 @@ func updateDesfireCmacIV(sessionKey, currentIV, data []byte) ([]byte, error) {
 	return enc[len(enc)-16:], nil
 }
 
+// parseDesfireSystemID parses an optional AN10922 system identifier from either
+// "hex:<hex-bytes>" or literal UTF-8 text (maximum 21 bytes so UID+AID+SystemID <= 31).
+func parseDesfireSystemID(raw string) ([]byte, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, nil
+	}
+	var out []byte
+	if strings.HasPrefix(strings.ToLower(s), "hex:") {
+		b, err := hex.DecodeString(strings.TrimSpace(s[4:]))
+		if err != nil {
+			return nil, err
+		}
+		out = b
+	} else {
+		out = []byte(s)
+	}
+	if len(out) > 21 {
+		return nil, fmt.Errorf("system ID too long (%d bytes, max 21)", len(out))
+	}
+	return out, nil
+}
+
+// diversifyAES128AN10922 derives a per-card 16-byte AES-128 key from masterKey
+// and divInput (1..31 bytes, typically UID || AID || SystemID) per NXP AN10922
+// Section 2.2.1 (CMAC over 0x01 || divInput with K1/K2 subkeys).
+func diversifyAES128AN10922(masterKey, divInput []byte) ([]byte, error) {
+	if len(masterKey) != 16 {
+		return nil, fmt.Errorf("master key must be 16 bytes, got %d", len(masterKey))
+	}
+	if len(divInput) == 0 || len(divInput) > 31 {
+		return nil, fmt.Errorf("diversification input must be 1..31 bytes, got %d", len(divInput))
+	}
+	z := make([]byte, 16)
+	k0, err := aesCBCEncrypt(masterKey, z, z)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(k0)
+	k1 := cmacShiftLeft(k0)
+	defer clear(k1)
+	k2 := cmacShiftLeft(k1)
+	defer clear(k2)
+
+	d := make([]byte, 32)
+	defer clear(d)
+	d[0] = 0x01
+	copy(d[1:], divInput)
+	sub := k1
+	if len(divInput) < 31 {
+		d[1+len(divInput)] = 0x80
+		sub = k2
+	}
+	for i := 0; i < 16; i++ {
+		d[16+i] ^= sub[i]
+	}
+	enc, err := aesCBCEncrypt(masterKey, z, d)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(enc)
+	out := make([]byte, 16)
+	copy(out, enc[16:32])
+	return out, nil
+}
+
 // ------------------------------------------------------------ Shift Credential Cache
 
 type shiftCredential struct {
@@ -1215,7 +1309,15 @@ func getShiftCredential(sam string) (shiftCredential, bool) {
 }
 
 func saveShiftCredential(sam, upn, disp, ehrUser, password string) {
+	saveShiftCredentialWithTTL(sam, upn, disp, ehrUser, password, 12*time.Hour)
+}
+
+func saveShiftCredentialWithTTL(sam, upn, disp, ehrUser, password string, ttl time.Duration) {
 	if sam == "" || password == "" {
+		return
+	}
+	if ttl <= 0 {
+		logf("shift credential cache disabled (shift_ttl=%s); not caching credentials for %s", ttl, sam)
 		return
 	}
 	enc, err := encryptShiftBytes(password)
@@ -1234,9 +1336,9 @@ func saveShiftCredential(sam, upn, disp, ehrUser, password string) {
 		displayName: disp,
 		ehrUser:     ehrUser,
 		encPassword: enc,
-		expiresAt:   time.Now().Add(12 * time.Hour),
+		expiresAt:   time.Now().Add(ttl),
 	}
-	logf("cached shift credentials for %s (%s, ehr=%q, valid for 12h)", sam, upn, ehrUser)
+	logf("cached shift credentials for %s (%s, ehr=%q, valid for %s)", sam, upn, ehrUser, ttl)
 }
 
 func clearShiftCredential(sam string) {

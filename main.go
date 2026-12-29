@@ -66,11 +66,13 @@ func defaultConfig(defProfiles string) Config {
 			Format: "binary_be",
 			Digits: 6,
 		},
-		Windowed:      false,
-		T1:          30 * time.Second,
-		T2:          2 * time.Minute,
-		CloseGrace:  5 * time.Second,
-		ProfileRoot: defProfiles,
+		Windowed:        false,
+		T1:              30 * time.Second,
+		T2:              2 * time.Minute,
+		CloseGrace:      5 * time.Second,
+		ProfileRoot:     defProfiles,
+		LockProfileRoot: filepath.Join(filepath.Dir(defProfiles), "lock-profiles"),
+		ShiftTTL:        12 * time.Hour,
 	}
 }
 
@@ -127,6 +129,16 @@ func parseConfig(name string, args []string, defProfiles string) (Config, string
 		}
 		c.Desfire.Key = plain
 	}
+	if strings.HasPrefix(c.LockPassword, "dpapi:") {
+		plain, err := dpapiUnprotectString(strings.TrimPrefix(c.LockPassword, "dpapi:"))
+		if err != nil {
+			log.Fatalf("config %s: decrypt lock_password: %v", resolved, err)
+		}
+		c.LockPassword = plain
+	}
+	if c.LockUser != "" && c.LockPassword == "" {
+		log.Fatalf("config %s: lock_user is set but lock_password is empty", resolved)
+	}
 	if debugFlag {
 		c.Debug = true
 	}
@@ -159,9 +171,21 @@ func parseConfig(name string, args []string, defProfiles string) (Config, string
 		if (c.Desfire.Format == "binary_be" || c.Desfire.Format == "binary_le") && c.Desfire.Length > 8 {
 			log.Fatalf("config %s: desfire_length for %s must be <= 8, got %d", resolved, c.Desfire.Format, c.Desfire.Length)
 		}
+		if c.Desfire.Diversify {
+			sysID, serr := parseDesfireSystemID(c.Desfire.SystemID)
+			if serr != nil {
+				log.Fatalf("config %s: invalid desfire_system_id: %v", resolved, serr)
+			}
+			if 7+3+len(sysID) > 31 {
+				log.Fatalf("config %s: AN10922 diversification input exceeds 31 bytes (len=%d)", resolved, 10+len(sysID))
+			}
+		}
 	}
 	if c.ProfileRoot == "" {
 		c.ProfileRoot = defProfiles
+	}
+	if c.LockProfileRoot == "" && c.ProfileRoot != "" {
+		c.LockProfileRoot = filepath.Join(filepath.Dir(c.ProfileRoot), "lock-profiles")
 	}
 	if _, err := os.Stat(c.Browser); err != nil {
 		alt := `C:\Program Files\Microsoft\Edge\Application\msedge.exe`
@@ -180,6 +204,9 @@ func parseConfig(name string, args []string, defProfiles string) (Config, string
 	}
 	if name == "service" && c.Debug {
 		log.Printf("SECURITY WARNING: debug=true exposes the live debug log panel on the lock screen; disable in production")
+	}
+	if name == "service" && strings.TrimSpace(c.LockUser) == "" {
+		log.Printf("SECURITY WARNING: lock_user not configured; CowLock browser shares the kiosk account (use deploy-remote.ps1 -IsolateLockUser)")
 	}
 	return c, resolved
 }
@@ -306,6 +333,28 @@ func loadTOML(path string, c *Config) error {
 				return fmt.Errorf("line %d (desfire_digits): must be a non-negative integer, got %q", lineNo, val)
 			}
 			c.Desfire.Digits = n
+		case "desfire_diversify":
+			b, err := strconv.ParseBool(val)
+			if err != nil {
+				return fmt.Errorf("line %d (desfire_diversify): %w", lineNo, err)
+			}
+			c.Desfire.Diversify = b
+		case "desfire_system_id":
+			c.Desfire.SystemID = strings.TrimSpace(val)
+		case "shift_ttl":
+			d, err := time.ParseDuration(val)
+			if err != nil || d < 0 {
+				return fmt.Errorf("line %d (shift_ttl): must be a non-negative duration (0s disables cache), got %q", lineNo, val)
+			}
+			c.ShiftTTL = d
+		case "lock_user":
+			c.LockUser = strings.TrimSpace(val)
+		case "lock_password":
+			c.LockPassword = val
+		case "lock_profiles":
+			if val != "" {
+				c.LockProfileRoot = val
+			}
 		case "windowed":
 			b, err := strconv.ParseBool(val)
 			if err != nil {
@@ -708,9 +757,9 @@ func install(args []string) {
 
 	dstCfg := filepath.Join(programData(), "cow-fus.toml")
 	if b, err := os.ReadFile(srcCfg); err == nil {
-		protected, perr := protectTOMLDesfireKey(string(b))
+		protected, perr := protectTOMLSecrets(string(b))
 		if perr != nil {
-			log.Fatalf("protect desfire_key: %v", perr)
+			log.Fatalf("protect config secrets: %v", perr)
 		}
 		if filepath.Clean(srcCfg) != filepath.Clean(dstCfg) || protected != string(b) {
 			if werr := os.WriteFile(dstCfg, []byte(protected), 0o600); werr != nil {
@@ -735,6 +784,17 @@ func install(args []string) {
 	out, err := exec.Command(system32Exe("icacls.exe"), profICACLS...).CombinedOutput()
 	if err != nil {
 		log.Fatalf("icacls %s: %v\n%s", cfg.ProfileRoot, err, out)
+	}
+	if strings.TrimSpace(cfg.LockUser) != "" && cfg.LockProfileRoot != "" {
+		if err := os.MkdirAll(cfg.LockProfileRoot, 0o750); err != nil {
+			log.Fatal(err)
+		}
+		lu := strings.TrimSpace(cfg.LockUser)
+		lockICACLS := []string{cfg.LockProfileRoot, "/inheritance:r", "/grant:r",
+			"*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", lu + ":RX", lu + ":(OI)(CI)(IO)M"}
+		if out, err := exec.Command(system32Exe("icacls.exe"), lockICACLS...).CombinedOutput(); err != nil {
+			log.Fatalf("icacls %s: %v\n%s", cfg.LockProfileRoot, err, out)
+		}
 	}
 	m, err := mgr.Connect()
 	if err != nil {
@@ -852,9 +912,9 @@ func dpapiUnprotectString(b64 string) (string, error) {
 	return plain, nil
 }
 
-// protectTOMLDesfireKey replaces a plaintext non-empty desfire_key value in a TOML
-// configuration string with a DPAPI-protected "dpapi:<base64>" value.
-func protectTOMLDesfireKey(tomlText string) (string, error) {
+// protectTOMLSecrets replaces plaintext non-empty desfire_key and lock_password
+// values in a TOML configuration string with DPAPI-protected "dpapi:<base64>" values.
+func protectTOMLSecrets(tomlText string) (string, error) {
 	lines := strings.Split(tomlText, "\n")
 	for i, rawLine := range lines {
 		hasCR := strings.HasSuffix(rawLine, "\r")
@@ -870,7 +930,7 @@ func protectTOMLDesfireKey(tomlText string) (string, error) {
 			continue
 		}
 		key := strings.TrimSpace(stripped[:eq])
-		if key != "desfire_key" {
+		if key != "desfire_key" && key != "lock_password" {
 			continue
 		}
 		rawVal := strings.TrimSpace(stripped[eq+1:])
@@ -886,7 +946,6 @@ func protectTOMLDesfireKey(tomlText string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		// Preserve leading whitespace before desfire_key and any trailing whitespace/comment.
 		eqIdx := strings.IndexByte(lineNoCR, '=')
 		newLine := lineNoCR[:eqIdx+1] + ` "dpapi:` + b64 + `"`
 		if comment != "" {
@@ -898,4 +957,8 @@ func protectTOMLDesfireKey(tomlText string) (string, error) {
 		lines[i] = newLine
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+func protectTOMLDesfireKey(tomlText string) (string, error) {
+	return protectTOMLSecrets(tomlText)
 }

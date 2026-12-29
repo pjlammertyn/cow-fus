@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"strings"
 	"encoding/json"
 	"hash/crc32"
 	"os"
@@ -375,6 +376,56 @@ func TestMaskBadgeID(t *testing.T) {
 		if got := maskBadgeID(tc.in); got != tc.want {
 			t.Fatalf("maskBadgeID(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestDiversifyAES128AN10922(t *testing.T) {
+	masterKey, _ := hex.DecodeString("00112233445566778899AABBCCDDEEFF")
+	divInput, _ := hex.DecodeString("04782E21801D803042F54E585020416275")
+	got, err := diversifyAES128AN10922(masterKey, divInput)
+	if err != nil {
+		t.Fatalf("diversifyAES128AN10922: %v", err)
+	}
+	const wantHex = "A8DD63A3B89D54B37CA802473FDA9175"
+	if strings.ToUpper(hex.EncodeToString(got)) != wantHex {
+		t.Fatalf("got %X, want %s", got, wantHex)
+	}
+
+	// Exact 31-byte diversification input exercises the unpadded K1 subkey branch.
+	full := make([]byte, 31)
+	for i := range full {
+		full[i] = byte(i + 1)
+	}
+	gotFull, err := diversifyAES128AN10922(masterKey, full)
+	if err != nil || len(gotFull) != 16 {
+		t.Fatalf("31-byte AN10922 failed: len=%d err=%v", len(gotFull), err)
+	}
+
+	if _, err := diversifyAES128AN10922(masterKey[:8], divInput); err == nil {
+		t.Fatal("expected error for short master key")
+	}
+	if _, err := diversifyAES128AN10922(masterKey, nil); err == nil {
+		t.Fatal("expected error for empty divInput")
+	}
+	if _, err := diversifyAES128AN10922(masterKey, make([]byte, 32)); err == nil {
+		t.Fatal("expected error for oversized divInput")
+	}
+	if b, err := parseDesfireSystemID("hex:4E5850"); err != nil || hex.EncodeToString(b) != "4e5850" {
+		t.Fatalf("parseDesfireSystemID hex failed: %X err=%v", b, err)
+	}
+	if b, err := parseDesfireSystemID("HOSP"); err != nil || string(b) != "HOSP" {
+		t.Fatalf("parseDesfireSystemID text failed: %q err=%v", string(b), err)
+	}
+	if _, err := parseDesfireSystemID(strings.Repeat("A", 22)); err == nil {
+		t.Fatal("expected error for oversized system ID")
+	}
+}
+
+func TestShiftCredentialDisabledWhenTTLZero(t *testing.T) {
+	clearShiftCredential("")
+	saveShiftCredentialWithTTL("nocache", "nocache@azo.lan", "No Cache", "nc", "secret", 0)
+	if _, ok := getShiftCredential("nocache"); ok {
+		t.Fatal("expected zero shift_ttl to skip caching credentials")
 	}
 }
 

@@ -44,6 +44,15 @@ close_grace = "5s"    # Grace period for the EHR app to exit cleanly on WM_CLOSE
 # Root folder for throwaway browser profiles (leave empty for default temp/ProgramData path)
 profiles = ""
 
+# Optional dedicated local Windows account isolating CowLock browser from the kiosk account.
+# Use deploy-remote.ps1 -IsolateLockUser to provision automatically with a random DPAPI-protected password.
+lock_user     = ""
+lock_password = ""
+lock_profiles = "" # Default: C:\ProgramData\cow-fus\lock-profiles
+
+# In-memory shift credential cache TTL (default: 12h; set "0s" to disable caching and prompt on every tap)
+shift_ttl = "12h"
+
 # Badge identification mode: "uid" (card UID) or "desfire" (encrypted DESFire data via desfire_key)
 badge_id_mode = "desfire"
 
@@ -57,8 +66,10 @@ desfire_key_no = 1           # Key number inside the application
 desfire_file   = 1           # File number (1 for EE0003, 0 for Nedap F55000)
 desfire_offset = 0           # Byte offset in file (0 for EE0003, 3 for Nedap F55000)
 desfire_length = 3           # Number of bytes to read (3 for EE0003, 10 for Nedap F55000)
-desfire_format = "binary_be" # "binary_be", "binary_le", "packed_bcd", or "ascii"
-desfire_digits = 6           # Zero-pad output to N digits (e.g. 6 -> "003807"; 0 = strip leading zeros)
+desfire_format    = "binary_be" # "binary_be", "binary_le", "packed_bcd", or "ascii"
+desfire_digits    = 6           # Zero-pad output to N digits (e.g. 6 -> "003807"; 0 = strip leading zeros)
+desfire_diversify = false       # Opt-in NXP AN10922 AES-128 key diversification (M = UID || AID || SystemID)
+desfire_system_id = ""          # Optional system identifier (UTF-8 or "hex:<bytes>", max 21 bytes)
 
 # Automated EHR SSO login/logout
 # Supported ehr_type values:

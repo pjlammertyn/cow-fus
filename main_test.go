@@ -89,6 +89,12 @@ func TestLoadTOML(t *testing.T) {
 			`desfire_length = 6`,
 			`desfire_format = "packed_bcd"`,
 			`desfire_digits = 8`,
+			`desfire_diversify = true`,
+			`desfire_system_id = "HOSP01"`,
+			`shift_ttl = "2h"`,
+			`lock_user = "CowLockUI"`,
+			`lock_password = "dpapi:dummy"`,
+			`lock_profiles = 'C:\lock-profiles'`,
 			`windowed = true`,
 			`debug = true`,
 			`t1 = "45s"`,
@@ -128,8 +134,12 @@ func TestLoadTOML(t *testing.T) {
 			t.Fatalf("unexpected durations: t1=%v t2=%v grace=%v", c.T1, c.T2, c.CloseGrace)
 		}
 		if c.BadgeIDMode != "desfire" || c.Desfire.KeyNo != 2 || c.Desfire.FileNo != 3 ||
-			c.Desfire.Offset != 4 || c.Desfire.Length != 6 || c.Desfire.Format != "packed_bcd" || c.Desfire.Digits != 8 {
+			c.Desfire.Offset != 4 || c.Desfire.Length != 6 || c.Desfire.Format != "packed_bcd" || c.Desfire.Digits != 8 ||
+			!c.Desfire.Diversify || c.Desfire.SystemID != "HOSP01" {
 			t.Fatalf("unexpected desfire config: %+v", c.Desfire)
+		}
+		if c.ShiftTTL != 2*time.Hour || c.LockUser != "CowLockUI" || c.LockPassword != "dpapi:dummy" || c.LockProfileRoot != `C:\lock-profiles` {
+			t.Fatalf("unexpected shift/lock config: ttl=%v user=%q pass=%q prof=%q", c.ShiftTTL, c.LockUser, c.LockPassword, c.LockProfileRoot)
 		}
 		if c.EHRADAttribute != "extensionAttribute2" || c.EHR.Type != "wpf" || c.EHR.WindowTitle != "EHR" ||
 			c.EHR.WindowClass != "HwndWrapper*" || c.EHR.LoginDialog != "Sign In" ||
@@ -153,6 +163,7 @@ func TestLoadTOML(t *testing.T) {
 		{"invalid badge_id_mode", `badge_id_mode = "wedge"`},
 		{"invalid desfire_format", `desfire_format = "hex"`},
 		{"negative desfire_digits", `desfire_digits = -1`},
+		{"negative shift_ttl", `shift_ttl = "-5m"`},
 		{"bad duration", `t1 = "forever"`},
 		{"bad bool", `debug = maybe`},
 		{"invalid ehr_type", `ehr_type = "selenium"`},

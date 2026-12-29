@@ -39,7 +39,9 @@ var (
 )
 
 const (
+	logon32LogonInteractive    = 2
 	logon32LogonNewCredentials = 9
+	logon32ProviderDefault     = 0
 	logon32ProviderWinNT50     = 3
 	logonNetCredentialsOnly    = 0x00000002
 )
@@ -377,6 +379,108 @@ func (s *Spawner) StartAsUserNet(job *Job, exe string, args []string, desktop, d
 		return 0, err
 	}
 	logf("spawned %s (PID %d) on desktop %s", exe, pi.ProcessId, desktop)
+	return pi.ProcessId, nil
+}
+
+// LookupAccountSIDString resolves a local or domain account name to its SID string.
+func LookupAccountSIDString(account string) (string, error) {
+	acct := strings.TrimSpace(account)
+	if acct == "" {
+		return "", errors.New("empty account name")
+	}
+	sid, _, _, err := windows.LookupSID("", acct)
+	if err != nil {
+		return "", err
+	}
+	return sid.String(), nil
+}
+
+// StartAsLocalUser launches exe on desktop under a dedicated local Windows account
+// (e.g. CowLockUI) in the active console session, isolating lock-screen processes from
+// the shared clinician kiosk user account.
+func (s *Spawner) StartAsLocalUser(job *Job, exe string, args []string, desktop, lockUser, lockPass string) (uint32, error) {
+	cmdline := windows.ComposeCommandLine(append([]string{exe}, args...))
+	cl, err := windows.UTF16PtrFromString(cmdline)
+	if err != nil {
+		return 0, err
+	}
+	domStr, usrStr := splitDomainUser(lockUser, ".")
+	dom, err := windows.UTF16PtrFromString(domStr)
+	if err != nil {
+		return 0, err
+	}
+	usr, err := windows.UTF16PtrFromString(usrStr)
+	if err != nil {
+		return 0, err
+	}
+	pwdSlice, err := windows.UTF16FromString(lockPass)
+	if err != nil {
+		return 0, err
+	}
+	defer clear(pwdSlice)
+	pwd := &pwdSlice[0]
+
+	var tok windows.Token
+	r, _, logErr := procLogonUserW.Call(
+		uintptr(unsafe.Pointer(usr)),
+		uintptr(unsafe.Pointer(dom)),
+		uintptr(unsafe.Pointer(pwd)),
+		logon32LogonInteractive,
+		logon32ProviderDefault,
+		uintptr(unsafe.Pointer(&tok)),
+	)
+	if r == 0 {
+		return 0, fmt.Errorf("LogonUserW(%s\\%s): %w", domStr, usrStr, logErr)
+	}
+	defer tok.Close()
+
+	sid := s.sid
+	if sid == 0 {
+		sid = windows.WTSGetActiveConsoleSessionId()
+	}
+	if sid != 0 && sid != 0xFFFFFFFF {
+		if err := windows.SetTokenInformation(tok, windows.TokenSessionId, (*byte)(unsafe.Pointer(&sid)), 4); err != nil {
+			return 0, fmt.Errorf("SetTokenInformation(SessionId=%d): %w", sid, err)
+		}
+	}
+
+	var env *uint16
+	if err := windows.CreateEnvironmentBlock(&env, tok, false); err != nil {
+		return 0, fmt.Errorf("CreateEnvironmentBlock(lock_user): %w", err)
+	}
+	defer windows.DestroyEnvironmentBlock(env)
+
+	var curDir *uint16
+	if filepath.IsAbs(exe) {
+		if dir := filepath.Dir(exe); dir != "" {
+			if fi, statErr := os.Stat(dir); statErr == nil && fi.IsDir() {
+				curDir, _ = windows.UTF16PtrFromString(dir)
+			}
+		}
+	}
+
+	si := windows.StartupInfo{Desktop: windows.StringToUTF16Ptr(`winsta0\` + desktop)}
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi windows.ProcessInformation
+	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_UNICODE_ENVIRONMENT)
+	if err := windows.CreateProcessAsUser(tok, nil, cl, nil, nil, false, flags, env, curDir, &si, &pi); err != nil {
+		return 0, fmt.Errorf("CreateProcessAsUser(lock_user %s): %w", exe, err)
+	}
+	defer windows.CloseHandle(pi.Thread)
+	defer windows.CloseHandle(pi.Process)
+
+	protectProcessDACL(pi.Process, pi.Thread)
+
+	if job != nil {
+		if err := windows.AssignProcessToJobObject(job.h, pi.Process); err != nil {
+			windows.TerminateProcess(pi.Process, 1)
+			return 0, fmt.Errorf("assign to job: %w", err)
+		}
+	}
+	if _, err := windows.ResumeThread(pi.Thread); err != nil {
+		return 0, err
+	}
+	logf("spawned %s (PID %d) on desktop %s as %s\\%s", exe, pi.ProcessId, desktop, domStr, usrStr)
 	return pi.ProcessId, nil
 }
 

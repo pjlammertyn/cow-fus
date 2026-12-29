@@ -877,7 +877,7 @@ func (p *idp) Handler() http.Handler {
 			}
 
 			// Password successfully verified: cache shift credentials for 12 hours
-			saveShiftCredential(adUser, entraUPN, adUser, ehrUser, pw)
+			saveShiftCredentialWithTTL(adUser, entraUPN, adUser, ehrUser, pw, p.cfg.ShiftTTL)
 			p.clearPendingBadge()
 			p.completeLogin(w, entraUPN, adUser, ehrUser, pw, flow)
 			return

@@ -35,6 +35,14 @@ param(
     [string]$ConfigPath = "",
     [string]$Repo = "pjlammertyn/cow-fus",
     [string]$Version = "latest",
+    [string]$ExpectedSha256 = "",
+    [switch]$RequireSignature,
+    [string]$ExpectedSignerSubject = "",
+    [string]$ExpectedSignerThumbprint = "",
+    [switch]$IsolateLockUser,
+    [string]$LockUser = "CowLockUI",
+    [ValidateSet("None", "AuditOnly", "Enforce")]
+    [string]$AppLockerMode = "None",
     [switch]$LocalBuild,
 
     [switch]$Windowed,
@@ -140,6 +148,15 @@ if ($LocalBuild) {
     if ($actualHash -ne $expectedHash) {
         throw "SHA256 mismatch for $archiveName (expected $expectedHash, got $actualHash)."
     }
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+        $pinnedHash = $ExpectedSha256.Trim().ToLowerInvariant()
+        if ($pinnedHash -notmatch '^[0-9a-f]{64}$') {
+            throw "Invalid -ExpectedSha256: expected 64 hexadecimal characters."
+        }
+        if ($actualHash -ne $pinnedHash) {
+            throw "Pinned SHA256 mismatch for $archiveName (expected $pinnedHash, got $actualHash)."
+        }
+    }
 
     Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
     $extractedExe = Join-Path $extractDir "cow-fus.exe"
@@ -148,6 +165,28 @@ if ($LocalBuild) {
     }
     $ResolvedExe = (Resolve-Path $extractedExe).Path
     Write-Host "Verified release $tag ($archiveName, SHA256 $actualHash)." -ForegroundColor Green
+}
+
+if ($RequireSignature -or -not [string]::IsNullOrWhiteSpace($ExpectedSignerSubject) -or -not [string]::IsNullOrWhiteSpace($ExpectedSignerThumbprint)) {
+    $sig = Get-AuthenticodeSignature -FilePath $ResolvedExe
+    if ($sig.Status -ne "Valid") {
+        throw "Authenticode signature check failed for $ResolvedExe (Status=$($sig.Status): $($sig.StatusMessage))."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedSignerSubject) -and ($sig.SignerCertificate.Subject -notlike "*$ExpectedSignerSubject*")) {
+        throw "Unexpected signer subject '$($sig.SignerCertificate.Subject)' (expected match for '$ExpectedSignerSubject')."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedSignerThumbprint)) {
+        $wantTp = ($ExpectedSignerThumbprint -replace '[\s:]', '').ToUpperInvariant()
+        $gotTp  = ($sig.SignerCertificate.Thumbprint -replace '[\s:]', '').ToUpperInvariant()
+        if ($gotTp -ne $wantTp) {
+            throw "Unexpected signer thumbprint '$gotTp' (expected '$wantTp')."
+        }
+    }
+    Write-Host "Authenticode signature valid ($($sig.SignerCertificate.Thumbprint))." -ForegroundColor Green
+}
+
+if ($IsolateLockUser -and ([string]::IsNullOrWhiteSpace($LockUser) -or ($LockUser -in @(".", "..")) -or ($LockUser -notmatch '^[a-zA-Z0-9._-]+$'))) {
+    throw "Invalid LockUser '$LockUser': only alphanumeric, '.', '_', and '-' characters (not '.' or '..') are allowed."
 }
 $TomlContent = Get-Content -Path $ConfigPath -Raw -Encoding UTF8
 
@@ -490,6 +529,87 @@ public static class Win32LsaAutologonSecure {
         }
 
         # 4. Configure permissions and ensure clean shell environment
+        if ($IsolateLockUser) {
+            Write-Host "[$Target] Provisioning isolated lock-screen user '$LockUser'..." -ForegroundColor Cyan
+            Invoke-Command -Session $Session -ArgumentList $LockUser -ScriptBlock {
+                param($lu)
+                $ErrorActionPreference = "Stop"
+                $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+                $bytes = New-Object byte[] 24
+                $rng.GetBytes($bytes)
+                $rng.Dispose()
+                $plainPwd = [Convert]::ToBase64String($bytes) + "aA1!"
+                [Array]::Clear($bytes, 0, $bytes.Length)
+                $secPwd = New-Object System.Security.SecureString
+                foreach ($ch in $plainPwd.ToCharArray()) { $secPwd.AppendChar($ch) }
+                $secPwd.MakeReadOnly()
+
+                if (Get-LocalUser -Name $lu -ErrorAction SilentlyContinue) {
+                    Set-LocalUser -Name $lu -Password $secPwd -PasswordNeverExpires $true
+                } else {
+                    New-LocalUser -Name $lu -Password $secPwd -FullName "cow-fus Lock UI" -Description "Isolated account for CowLock browser" -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
+                }
+                $usersGrp = Get-LocalGroup -SID "S-1-5-32-545"
+                Add-LocalGroupMember -Group $usersGrp -Member $lu -ErrorAction SilentlyContinue
+
+                Add-Type -AssemblyName System.Security
+                $entropy = [System.Text.Encoding]::UTF8.GetBytes("cow-fus-desfire-v1")
+                $plainBytes = [System.Text.Encoding]::UTF8.GetBytes($plainPwd)
+                $encBytes = [System.Security.Cryptography.ProtectedData]::Protect(
+                    $plainBytes, $entropy, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)
+                $b64Pwd = [Convert]::ToBase64String($encBytes)
+                [Array]::Clear($plainBytes, 0, $plainBytes.Length)
+                Remove-Variable -Name plainPwd -ErrorAction SilentlyContinue
+
+                $cfgPath = "C:\ProgramData\cow-fus\cow-fus.toml"
+                $toml = Get-Content -Path $cfgPath -Raw -Encoding UTF8
+                if ($toml -match '(?m)^\s*lock_user\s*=') {
+                    $toml = [regex]::Replace($toml, '(?m)^(\s*lock_user\s*=\s*).*$', "`${1}`"$lu`"")
+                } else {
+                    $toml += "`nlock_user = `"$lu`"`n"
+                }
+                if ($toml -match '(?m)^\s*lock_password\s*=') {
+                    $toml = [regex]::Replace($toml, '(?m)^(\s*lock_password\s*=\s*).*$', "`${1}`"dpapi:$b64Pwd`"")
+                } else {
+                    $toml += "lock_password = `"dpapi:$b64Pwd`"`n"
+                }
+                [System.IO.File]::WriteAllText($cfgPath, $toml, (New-Object System.Text.UTF8Encoding($false)))
+                icacls $cfgPath /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
+
+                $lockProf = "C:\ProgramData\cow-fus\lock-profiles"
+                New-Item -ItemType Directory -Force -Path $lockProf | Out-Null
+                icacls $lockProf /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${lu}:RX" "${lu}:(OI)(CI)(IO)M" | Out-Null
+            }
+        }
+
+        if ($AppLockerMode -ne "None") {
+            $policyFile = Join-Path $PSScriptRoot "policies\applocker-kiosk.xml"
+            if (-not (Test-Path $policyFile)) {
+                throw "AppLocker policy template not found: $policyFile"
+            }
+            $policyXml = Get-Content -Path $policyFile -Raw -Encoding UTF8
+            Write-Host "[$Target] Applying kiosk AppLocker policy (Mode=$AppLockerMode)..." -ForegroundColor Cyan
+            Invoke-Command -Session $Session -ArgumentList $policyXml, $AppLockerMode -ScriptBlock {
+                param($xmlText, $mode)
+                $ErrorActionPreference = "Stop"
+                $xml = New-Object System.Xml.XmlDocument
+                $xml.LoadXml($xmlText)
+                $enf = if ($mode -eq "Enforce") { "Enabled" } else { "AuditOnly" }
+                foreach ($rc in $xml.SelectNodes("//RuleCollection")) {
+                    $rc.SetAttribute("EnforcementMode", $enf)
+                }
+                Set-Service -Name "AppIDSvc" -StartupType Automatic -ErrorAction SilentlyContinue
+                Start-Service -Name "AppIDSvc" -ErrorAction SilentlyContinue
+                $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("cow-fus-applocker-" + [Guid]::NewGuid().ToString("N") + ".xml")
+                try {
+                    $xml.Save($tmp)
+                    Set-AppLockerPolicy -XmlPolicy $tmp
+                } finally {
+                    Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+
         Invoke-Command -Session $Session -ArgumentList $KioskDomain, $KioskUser -ScriptBlock {
             param($domainName, $user)
             $fullUser = if ($domainName) { "$domainName\$user" } else { $user }

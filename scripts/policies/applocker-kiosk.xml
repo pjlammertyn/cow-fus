@@ -1,0 +1,59 @@
+<AppLockerPolicy Version="1">
+  <!--
+    Kiosk AppLocker policy for cow-fus workstations.
+    Restricts standard users (BUILTIN\Users, S-1-5-32-545) to signed/installed binaries
+    under %PROGRAMFILES% and %WINDIR%, while explicitly denying user-writable subdirectories
+    under %WINDIR% and blocking execution from G:, U:, Downloads, Temp, and UNC paths.
+    Apply in AuditOnly mode first before switching to Enforce.
+  -->
+  <RuleCollection Type="Exe" EnforcementMode="AuditOnly">
+    <FilePathRule Id="a61c8b2c-a319-4cd0-9690-d2177cad7b51" Name="(Default Rule) All files - Administrators" Description="Allows local Administrators to run all applications." UserOrGroupSid="S-1-5-32-544" Action="Allow">
+      <Conditions>
+        <FilePathCondition Path="*" />
+      </Conditions>
+    </FilePathRule>
+    <FilePathRule Id="921cc481-6e17-4653-8f75-050b80acca20" Name="Allow Program Files" Description="Allows standard users to run applications installed under Program Files." UserOrGroupSid="S-1-5-32-545" Action="Allow">
+      <Conditions>
+        <FilePathCondition Path="%PROGRAMFILES%\*" />
+      </Conditions>
+    </FilePathRule>
+    <FilePathRule Id="f3b6a4e2-7c90-4a8e-b8d1-0f1d2e3c4a55" Name="Allow Windows (excluding writable subdirs)" Description="Allows Windows OS binaries while denying user-writable folders under %WINDIR%." UserOrGroupSid="S-1-5-32-545" Action="Allow">
+      <Conditions>
+        <FilePathCondition Path="%WINDIR%\*" />
+      </Conditions>
+      <Exceptions>
+        <FilePathCondition Path="%WINDIR%\Tasks\*" />
+        <FilePathCondition Path="%WINDIR%\Temp\*" />
+        <FilePathCondition Path="%WINDIR%\tracing\*" />
+        <FilePathCondition Path="%WINDIR%\System32\Tasks\*" />
+        <FilePathCondition Path="%WINDIR%\System32\spool\drivers\color\*" />
+        <FilePathCondition Path="%WINDIR%\Registration\CRMLog\*" />
+      </Exceptions>
+    </FilePathRule>
+  </RuleCollection>
+  <RuleCollection Type="Script" EnforcementMode="AuditOnly">
+    <FilePathRule Id="ed97d0cb-15ff-430f-b82c-8d7832957725" Name="(Default Rule) All scripts - Administrators" Description="Allows local Administrators to run all scripts." UserOrGroupSid="S-1-5-32-544" Action="Allow">
+      <Conditions>
+        <FilePathCondition Path="*" />
+      </Conditions>
+    </FilePathRule>
+    <FilePathRule Id="06dce67b-934c-454f-a371-11e01a3b4501" Name="Allow scripts in Program Files" Description="Allows standard users to run scripts installed under Program Files." UserOrGroupSid="S-1-5-32-545" Action="Allow">
+      <Conditions>
+        <FilePathCondition Path="%PROGRAMFILES%\*" />
+      </Conditions>
+    </FilePathRule>
+    <FilePathRule Id="9428c672-5ed3-495f-80a9-b5b0a2f4d111" Name="Allow scripts in Windows (excluding writable subdirs)" Description="Allows OS scripts while denying writable folders under %WINDIR%." UserOrGroupSid="S-1-5-32-545" Action="Allow">
+      <Conditions>
+        <FilePathCondition Path="%WINDIR%\*" />
+      </Conditions>
+      <Exceptions>
+        <FilePathCondition Path="%WINDIR%\Tasks\*" />
+        <FilePathCondition Path="%WINDIR%\Temp\*" />
+        <FilePathCondition Path="%WINDIR%\tracing\*" />
+        <FilePathCondition Path="%WINDIR%\System32\Tasks\*" />
+        <FilePathCondition Path="%WINDIR%\System32\spool\drivers\color\*" />
+        <FilePathCondition Path="%WINDIR%\Registration\CRMLog\*" />
+      </Exceptions>
+    </FilePathRule>
+  </RuleCollection>
+</AppLockerPolicy>
