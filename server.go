@@ -224,7 +224,7 @@ func (l *loginLimiter) normalizeKey(user string) string {
 	}
 	if i := strings.IndexByte(key, '\\'); i >= 0 {
 		key = key[i+1:]
-	} else if i := strings.IndexByte(key, '@'); i >= 0 && l.domain != "" && key[i+1:] == l.domain {
+	} else if i := strings.IndexByte(key, '@'); i >= 0 {
 		key = key[:i]
 	}
 	return strings.TrimSpace(key)
@@ -245,9 +245,9 @@ func (l *loginLimiter) allow(user string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
-	cutoff := now.Add(-30 * time.Second)
+	cutoff := now.Add(-2 * time.Minute)
 	l.global = pruneWindow(l.global, cutoff)
-	if len(l.global) >= 15 {
+	if len(l.global) >= 10 {
 		return false
 	}
 	key := l.normalizeKey(user)
@@ -258,7 +258,7 @@ func (l *loginLimiter) allow(user string) bool {
 		} else {
 			l.perUser[key] = u
 		}
-		if len(u) >= 5 {
+		if len(u) >= 3 {
 			return false
 		}
 	}
@@ -269,7 +269,7 @@ func (l *loginLimiter) recordFailure(user string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
-	cutoff := now.Add(-30 * time.Second)
+	cutoff := now.Add(-2 * time.Minute)
 	l.global = append(pruneWindow(l.global, cutoff), now)
 	key := l.normalizeKey(user)
 	if key != "" {

@@ -18,7 +18,7 @@ Shared clinical workstations require rapid authentication without sacrificing se
 - **12-Hour Shift Credential Cache:** Clinicians enter their password once per shift; it is held in memory encrypted with AES-256-GCM for 12 hours (`shiftStore`). Plaintext passwords are never written to disk or logs.
 - **Tap-to-Lock & Tap-to-Switch:** Tapping the active clinician's own badge immediately locks the cart; tapping another clinician's badge switches straight to their session (or clears the previous session and prompts for a password if not yet cached).
 - **One-Time Badge Self-Enrollment:** Unrecognized badges show a 60-second enrollment prompt requiring explicit opt-in checkbox confirmation (with a cancel option) before linking on valid AD login. A 1-to-1 mapping is stored in `C:\ProgramData\cow-fus\badges.json` and automatically pruned after 12 hours.
-- **Active Directory & Entra ID Ready:** Binds via native Windows LDAP (`wldap32.dll` with `LDAP_OPT_SIGN` and `LDAP_OPT_ENCRYPT`) for badge lookups (`employeeID`) and password verification, integrates with Microsoft Entra ID OIDC / Seamless SSO, and includes a built-in mock IdP fallback for testing without an external IdP.
+- **Active Directory & Entra ID Seamless SSO:** Binds via native Windows LDAP (`wldap32.dll` with `LDAP_OPT_SIGN` and `LDAP_OPT_ENCRYPT`) for badge lookups (`employeeID`) and password verification. Configuring `tenant_id`/`client_id` disables the mock IdP fallback and adds Microsoft Entra Seamless SSO domains to the work browser's `--auth-server-allowlist` (password verification remains AD LDAP; no OIDC/PKCE flow is implemented).
 - **Per-User Network Drives & Hub (`/app`):** Synchronously maps `G:` (`share_shared`) and `U:` (`share_personal` with `{username}`) using the active clinician's AD credentials and redirects the `Documents` known folder to `U:\`. Launches a disposable Microsoft Edge profile pointing at `/app` (quick buttons for Outlook Online, optional configured Intranet via `intranet_url`, Lock via `/lock`, and Sign-off via `/signout`), automatically reopening if closed.
 - **Optional EHR SSO (Multi-Toolkit):** Automates login/logout for Java Swing (`jab` via `windowsaccessbridge-64.dll`), WPF/.NET (`wpf`), general UI Automation (`uia`), browsers (`browser`, with optional `ehr_logout_url`), classic Win32 (`win32`), keyboard fallback (`keys`), or auto-detection (`auto`) via `ehr_type` in `cow-fus.toml`. Fails closed by terminating the EHR process if logout fails.
 - **Energy-Saving Screensaver:** Blanks the lock screen to black and lowers polling frequency after 5 minutes of inactivity; any mouse, touch, keyboard, or badge event wakes it immediately.
@@ -89,19 +89,19 @@ stateDiagram-v2
 
 ## Windows OS Primitives & Security
 
-- **Dual Desktops (`winsta0\Default` vs. `winsta0\CowLock`):** Clinician apps and the work browser run on `Default`; the lock/login browser runs isolated on `CowLock`. Window station and desktop ACEs exclude `WRITE_DAC`, `WRITE_OWNER`, `DELETE`, and `DESKTOP_SWITCHDESKTOP` for interactive processes. `CowLock` receives a Protected DACL granting full control only to `SYSTEM` and `Administrators`.
+- **Dual Desktops (`winsta0\Default` vs. `winsta0\CowLock`):** Clinician apps and the work browser run on `Default`; the lock/login browser runs isolated on `CowLock`. Window station and desktop ACEs exclude `WRITE_DAC`, `WRITE_OWNER`, `DELETE`, `DESKTOP_HOOKCONTROL`, `DESKTOP_JOURNALRECORD`, `DESKTOP_JOURNALPLAYBACK`, and `DESKTOP_SWITCHDESKTOP` for interactive processes. `CowLock` and the helper process receive Protected DACLs owned by `SYSTEM` with `(A;;RC;;;OW)` (removing implicit `WRITE_DAC` from the owner).
 - **Job Objects & Protected Helper IPC:** Every spawned process runs inside a Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. `cow-fus.exe helper` receives its IPC token through the `COW_FUS_HELPER_TOKEN` environment variable (cleared immediately via `os.Unsetenv`, never passed on the command line), applies a Protected Process/Thread DACL, and receives AES-256-GCM encrypted, timestamp-checked commands over `/helper/poll`.
 - **Clean Per-User Session & Drive Isolation:** On logout, lock-timeout reset, or user switch, `unmapUserDrivesLocked` clears the clipboard, closes Explorer windows, restores the `Documents` folder, cancels `G:`/`U:`, runs `net use * /delete /y`, and purges `HKCU\Network` and `MountPoints2` caches so the next clinician never inherits an SMB session. Reset/switch also cleans kiosk `%TEMP%`, `Downloads`, and `Desktop`, and protects shell processes by verified executable path.
 - **Session & CSRF Protection:** `/authorize` exchanges a single-use bootstrap claim for an `HttpOnly`, `SameSite=Strict` `flow_tok` cookie (never placed on Edge's command line). Actions on `/app` require a valid `X-CSRF-Token`. Browser profiles disable Edge's password manager and WAM implicit sign-in (`msSingleSignOn`, `msImplicitSignin`).
 - **Kiosk Lockdown Policies:** While active, `cow-fus` manages HKLM and per-user `HKEY_USERS\<KioskUserSID>` policies (`DisableLockWorkstation`, `HideFastUserSwitching`, `DisableTaskMgr`, `NoLogoff`, `StartMenuLogOff`, and lock-screen `DisableChangePassword` / `NoClose`) so clinicians never fall into the underlying kiosk account's Windows lock screen. `Win+L` is intercepted and routed to `cow-fus` lock.
-- **Strict ACLs & DPAPI Secrets:** Both `cow-fus.exe install` and `scripts\deploy-remote.ps1` disable NTFS inheritance on `C:\ProgramData\cow-fus` and restrict `cow-fus.toml` exclusively to `NT AUTHORITY\SYSTEM` and `BUILTIN\Administrators`. `C:\ProgramData\cow-fus\profiles` grants only `Modify` (`M`) to the kiosk account. Plaintext `desfire_key` values are encrypted with machine-scoped Windows DPAPI (`CryptProtectData` / `LocalMachine`, entropy `cow-fus-desfire-v1`) and stored as `desfire_key = "dpapi:<base64>"`.
+- **Strict ACLs & DPAPI Secrets:** Both `cow-fus.exe install` and `scripts\deploy-remote.ps1` disable NTFS inheritance on `C:\ProgramData\cow-fus` and restrict `cow-fus.toml` exclusively to `NT AUTHORITY\SYSTEM` and `BUILTIN\Administrators`. `C:\ProgramData\cow-fus\profiles` grants `RX` on the root and inherit-only `Modify` (`(OI)(CI)(IO)M`) on children to the kiosk account (and `cow-fus` rejects reparse points on `profiles` before wiping). Plaintext `desfire_key` values are encrypted with machine-scoped Windows DPAPI (`CryptProtectData` / `LocalMachine`, entropy `cow-fus-desfire-v1`) and stored as `desfire_key = "dpapi:<base64>"`.
 
 ---
 
 ## Requirements
 
 - **OS:** Windows 10 (21H2+) or Windows 11 (Pro / Enterprise).
-- **Directory:** On-premises Active Directory (LDAP/Kerberos); optional Microsoft Entra ID tenant for OIDC/Seamless SSO.
+- **Directory:** On-premises Active Directory (LDAP/Kerberos); optional Microsoft Entra ID tenant for Seamless SSO browser allowlisting.
 - **Hardware:** Physical USB or integrated PC/SC RFID/NFC smart card reader (e.g., DT584TM integrated reader, HID OMNIKEY 5022).
 - **Privileges:** Local Administrator rights for service installation, policy enforcement, and autologon configuration.
 - **Build Toolchain:** Go 1.25+ on Windows (only dependency outside stdlib is `golang.org/x/sys`) and Node.js 24+ (for bundling the Vite frontend).
@@ -139,7 +139,7 @@ intranet_url = ""
 # Optional comma-separated extra domains for Edge --auth-server-allowlist
 auth_allowlist = ""
 
-# Microsoft Entra ID OIDC settings (leave empty to use the built-in mock IdP)
+# Optional Entra ID Seamless SSO settings (disables mock IdP and adds Entra domains to --auth-server-allowlist)
 tenant_id = ""
 client_id = ""
 

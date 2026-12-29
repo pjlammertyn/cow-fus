@@ -216,6 +216,15 @@ func (m *Machine) handle(e event) {
 			}
 			m.lock(reason)
 		}
+	case "badge_unknown":
+		if m.st == stActive {
+			logf("unknown badge tap (%s) ignored while session is active", maskBadgeID(e.sub))
+			m.idp.setBadgeIndicator("fail")
+			return
+		}
+		if m.st == stReady || m.st == stLocked {
+			m.idp.setPendingEnrollBadge(e.sub)
+		}
 	case "badge_prompt":
 		if m.st == stActive {
 			if m.isSameOwner(e.sub, e.adUser) {
@@ -1132,11 +1141,34 @@ func (m *Machine) bringUpHelper() bool {
 
 // ------------------------------------------------------------ file utilities
 
+// isReparsePoint reports whether path is an NTFS symlink, junction, or other reparse point.
+func isReparsePoint(path string) (bool, error) {
+	p16, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return false, err
+	}
+	attrs, err := windows.GetFileAttributes(p16)
+	if err != nil {
+		if err == windows.ERROR_FILE_NOT_FOUND || err == windows.ERROR_PATH_NOT_FOUND {
+			return false, nil
+		}
+		return false, err
+	}
+	return (attrs & windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0, nil
+}
+
 // safeRemoveChild removes a direct child directory/file inside root using os.OpenRoot
 // so NTFS junctions or symlinks inside the user-writable profile root cannot escape root.
+// It also rejects reparse points on root itself so a swapped profiles directory cannot
+// redirect SYSTEM deletion elsewhere.
 func safeRemoveChild(root, childName string) error {
 	if root == "" || childName == "" || childName == "." || childName == ".." || strings.ContainsAny(childName, `/\`) {
 		return fmt.Errorf("unsafe profile child name %q", childName)
+	}
+	if rp, rerr := isReparsePoint(root); rerr != nil {
+		return fmt.Errorf("check reparse point on %q: %w", root, rerr)
+	} else if rp {
+		return fmt.Errorf("refusing to remove inside reparse point root %q", root)
 	}
 	var err error
 	for i := 0; i < 20; i++ { // browser handles can linger for a moment
@@ -1160,6 +1192,11 @@ func safeRemoveChild(root, childName string) error {
 }
 
 func wipeChildren(root string) error {
+	if rp, rerr := isReparsePoint(root); rerr != nil {
+		return fmt.Errorf("check reparse point on %q: %w", root, rerr)
+	} else if rp {
+		return fmt.Errorf("refusing to wipe reparse point root %q", root)
+	}
 	if err := os.MkdirAll(root, 0o750); err != nil {
 		return err
 	}

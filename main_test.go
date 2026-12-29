@@ -232,3 +232,27 @@ func TestResolveBadgeMode(t *testing.T) {
 		t.Fatalf("run mode should fall back to uid: err=%v mode=%q", err, runCfg.BadgeIDMode)
 	}
 }
+
+func TestIsTrustedInstallPath(t *testing.T) {
+	t.Setenv("ProgramFiles", `C:\Program Files`)
+	t.Setenv("ProgramFiles(x86)", `C:\Program Files (x86)`)
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"ProgramFiles", `C:\Program Files\cow-fus\cow-fus.exe`, true},
+		{"ProgramFilesX86", `C:\Program Files (x86)\cow-fus\cow-fus.exe`, true},
+		{"UserTemp", `C:\Users\admin\Downloads\cow-fus.exe`, false},
+		{"UNC", `\\server\share\cow-fus.exe`, false},
+		{"Traversal", `C:\Program Files\..\Temp\cow-fus.exe`, false},
+		{"PrefixSpoof", `C:\Program FilesEvil\cow-fus.exe`, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isTrustedInstallPath(tc.path); got != tc.want {
+				t.Fatalf("isTrustedInstallPath(%q) = %v, want %v", tc.path, got, tc.want)
+			}
+		})
+	}
+}

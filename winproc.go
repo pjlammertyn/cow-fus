@@ -29,6 +29,7 @@ var (
 	procLdapBindSW      = modWldap32.NewProc("ldap_bind_sW")
 	procLdapSearchSW    = modWldap32.NewProc("ldap_search_sW")
 	procLdapFirstEntry  = modWldap32.NewProc("ldap_first_entry")
+	procLdapNextEntry   = modWldap32.NewProc("ldap_next_entry")
 	procLdapGetValuesW  = modWldap32.NewProc("ldap_get_valuesW")
 	procLdapValueFreeW  = modWldap32.NewProc("ldap_value_freeW")
 	procLdapMsgFree     = modWldap32.NewProc("ldap_msgfree")
@@ -162,10 +163,11 @@ func buildEnvBlock(base *uint16, extra []string) ([]uint16, error) {
 }
 
 // protectProcessDACL locks the process and thread kernel objects with a Protected DACL
-// granting GENERIC_ALL only to SYSTEM (SY) and Administrators (BA), preventing the
-// console kiosk user from terminating, suspending, or reading memory/PEB of the helper.
+// granting GENERIC_ALL only to SYSTEM (SY) and Administrators (BA), restricting
+// OWNER RIGHTS (OW) to READ_CONTROL, and assigning ownership to SYSTEM when permitted
+// so the console kiosk user cannot restore WRITE_DAC or read the helper IPC token.
 func protectProcessDACL(handles ...windows.Handle) {
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)")
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)")
 	if err != nil {
 		return
 	}
@@ -173,12 +175,21 @@ func protectProcessDACL(handles ...windows.Handle) {
 	if err != nil {
 		return
 	}
+	owner, _ := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
 	for _, h := range handles {
-		if h != 0 {
-			_ = windows.SetSecurityInfo(h, windows.SE_KERNEL_OBJECT,
-				windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-				nil, nil, dacl, nil)
+		if h == 0 {
+			continue
 		}
+		if owner != nil {
+			if err := windows.SetSecurityInfo(h, windows.SE_KERNEL_OBJECT,
+				windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+				owner, nil, dacl, nil); err == nil {
+				continue
+			}
+		}
+		_ = windows.SetSecurityInfo(h, windows.SE_KERNEL_OBJECT,
+			windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+			nil, nil, dacl, nil)
 	}
 }
 
@@ -275,9 +286,11 @@ func splitDomainUser(raw, defDomain string) (domain, user string) {
 
 const (
 	// Scoped permissions for user processes on WindowStation and Desktop objects:
-	// excludes WRITE_DAC, WRITE_OWNER, DELETE, and DESKTOP_SWITCHDESKTOP (0x0100).
+	// excludes WRITE_DAC, WRITE_OWNER, DELETE, DESKTOP_HOOKCONTROL (0x0008),
+	// DESKTOP_JOURNALRECORD (0x0010), DESKTOP_JOURNALPLAYBACK (0x0020),
+	// and DESKTOP_SWITCHDESKTOP (0x0100).
 	winstaClientAccess  = windows.ACCESS_MASK(0x0002037F)
-	desktopClientAccess = windows.ACCESS_MASK(0x000200DF)
+	desktopClientAccess = windows.ACCESS_MASK(0x000200C7)
 )
 
 // StartAsUserNet launches exe on the given desktop running locally as the

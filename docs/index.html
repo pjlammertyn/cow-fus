@@ -134,7 +134,7 @@
           </article>
           <article class="card">
             <h3>Active Directory &amp; Entra ID</h3>
-            <p>Binds via native Windows LDAP (<code>wldap32.dll</code> with <code>LDAP_OPT_SIGN</code> and <code>LDAP_OPT_ENCRYPT</code>) for <code>employeeID</code> lookups and password verification, integrates with Entra ID OIDC / Seamless SSO, and ships a mock IdP fallback for testing.</p>
+            <p>Binds via native Windows LDAP (<code>wldap32.dll</code> with <code>LDAP_OPT_SIGN</code> and <code>LDAP_OPT_ENCRYPT</code>) for <code>employeeID</code> lookups and password verification. Configuring <code>tenant_id</code>/<code>client_id</code> disables the mock IdP fallback and enables Entra Seamless SSO domains in the work browser (passwords remain AD LDAP).</p>
           </article>
           <article class="card">
             <h3>Per-User Drives &amp; <code>/app</code> Hub</h3>

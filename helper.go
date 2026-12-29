@@ -319,19 +319,28 @@ func grantInteractiveAccess(h uintptr, mask windows.ACCESS_MASK) {
 }
 
 // protectLockDesktopDACL applies a Protected DACL to CowLock granting full access only
-// to SYSTEM and Administrators and scoped client access (no DESKTOP_SWITCHDESKTOP or WRITE_DAC)
-// to INTERACTIVE, removing the kiosk user's creator-owner rights.
+// to SYSTEM and Administrators, restricting OWNER RIGHTS (OW) to READ_CONTROL, and
+// granting INTERACTIVE only minimal desktop access (excluding DESKTOP_HOOKCONTROL,
+// DESKTOP_JOURNALRECORD, DESKTOP_JOURNALPLAYBACK, DESKTOP_SWITCHDESKTOP, and WRITE_DAC).
 func protectLockDesktopDACL(h uintptr) {
 	if h == 0 {
 		return
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x000200DF;;;IU)")
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)(A;;0x000200C7;;;IU)")
 	if err != nil {
 		return
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
 		return
+	}
+	owner, _ := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	if owner != nil {
+		if err := windows.SetSecurityInfo(windows.Handle(h), windows.SE_WINDOW_OBJECT,
+			windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+			owner, nil, dacl, nil); err == nil {
+			return
+		}
 	}
 	if err := windows.SetSecurityInfo(windows.Handle(h), windows.SE_WINDOW_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
@@ -832,6 +841,15 @@ func processExePath(pid uint32) string {
 	return windows.UTF16ToString(buf[:size])
 }
 
+var uwpShellExes = map[string]bool{
+	"shellexperiencehost.exe":     true,
+	"startmenuexperiencehost.exe": true,
+	"searchhost.exe":              true,
+	"searchapp.exe":               true,
+	"textinputhost.exe":           true,
+	"lockapp.exe":                 true,
+}
+
 func isProtectedShellProcess(fullPath string) bool {
 	s := strings.TrimSpace(fullPath)
 	if s == "" || strings.HasPrefix(s, `\\`) || !filepath.IsAbs(s) {
@@ -857,18 +875,25 @@ func isProtectedShellProcess(fullPath string) bool {
 		if pf == "" {
 			pf = `C:\Program Files`
 		}
-		pfDir := strings.ToLower(filepath.Clean(pf)) + `\cow-fus\`
-		return strings.HasPrefix(clean, pfDir)
+		pfExe := strings.ToLower(filepath.Clean(filepath.Join(pf, "cow-fus", "cow-fus.exe")))
+		return clean == pfExe
 	}
 	sysRoot := os.Getenv("SystemRoot")
 	if sysRoot == "" {
 		sysRoot = `C:\Windows`
 	}
-	sysPrefix := strings.ToLower(filepath.Clean(sysRoot))
-	if !strings.HasSuffix(sysPrefix, `\`) {
-		sysPrefix += `\`
+	sysClean := strings.ToLower(filepath.Clean(sysRoot))
+	dir := filepath.Dir(clean)
+	if base == "explorer.exe" {
+		return dir == sysClean
 	}
-	return strings.HasPrefix(clean, sysPrefix)
+	if dir == filepath.Join(sysClean, "system32") || dir == filepath.Join(sysClean, "syswow64") {
+		return true
+	}
+	if uwpShellExes[base] && filepath.Dir(dir) == filepath.Join(sysClean, "systemapps") {
+		return true
+	}
+	return false
 }
 
 func isProcessAlive(pid uint32) bool {

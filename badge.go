@@ -286,9 +286,13 @@ func searchADByCandidates(adDomain string, candidates []string, ehrAttr string) 
 			logf("badge lookup: ignoring enrolled badge for disabled/missing AD user %s", sam)
 		}
 		if len(candidates) == 1 {
-			return "", "", "", "", fmt.Errorf("no user found with employeeID=%s", candidates[0])
+			return "", "", "", "", fmt.Errorf("no user found with employeeID=%s", maskBadgeID(candidates[0]))
 		}
-		return "", "", "", "", fmt.Errorf("no user found matching badge %v", candidates)
+		return "", "", "", "", fmt.Errorf("no user found matching badge (%d candidate(s))", len(candidates))
+	}
+	// Fail closed if multiple enabled AD accounts share the same employeeID.
+	if next, _, _ := procLdapNextEntry.Call(ld, entry); next != 0 {
+		return "", "", "", "", errors.New("ambiguous badge: multiple AD accounts share employeeID")
 	}
 
 	sam := ldapAttrValue(ld, entry, attrSAM)
@@ -905,10 +909,10 @@ func readDesfireBadge(hCard uintptr, activeProto uint32, cfg DesfireConfig, card
 	}
 	formatted, ferr := formatDesfirePayload(payload, cfg.Format, cfg.Digits)
 	if ferr != nil {
-		logf("desfire AID=%s file=%d offset=%d raw=%X format(%s) error: %v", aidHex, cfg.FileNo, cfg.Offset, payload, cfg.Format, ferr)
+		logf("desfire AID=%s file=%d offset=%d len=%d format(%s) error: %v", aidHex, cfg.FileNo, cfg.Offset, len(payload), cfg.Format, ferr)
 		return "", ferr
 	}
-	logf("desfire AID=%s file=%d offset=%d raw=%X (format=%s, digits=%d) -> %q", aidHex, cfg.FileNo, cfg.Offset, payload, cfg.Format, cfg.Digits, formatted)
+	logf("desfire AID=%s file=%d offset=%d len=%d (format=%s, digits=%d) -> %s", aidHex, cfg.FileNo, cfg.Offset, len(payload), cfg.Format, cfg.Digits, maskBadgeID(formatted))
 	return formatted, nil
 }
 

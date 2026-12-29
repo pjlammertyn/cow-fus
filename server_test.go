@@ -252,7 +252,7 @@ func TestLoginRateLimiterAndGenericError(t *testing.T) {
 		return r
 	}
 
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 3; i++ {
 		r := postLogin("baduser", "wrongpass")
 		if r.Code != http.StatusUnauthorized {
 			t.Fatalf("attempt %d: got %d, want 401", i+1, r.Code)
@@ -262,9 +262,9 @@ func TestLoginRateLimiterAndGenericError(t *testing.T) {
 		}
 	}
 
-	r := postLogin("baduser", "wrongpass")
+	r := postLogin("baduser@external.example", "wrongpass")
 	if r.Code != http.StatusTooManyRequests {
-		t.Fatalf("6th attempt should be rate-limited (429), got %d", r.Code)
+		t.Fatalf("4th attempt via external UPN alias should be rate-limited (429), got %d", r.Code)
 	}
 }
 
@@ -650,15 +650,15 @@ func TestHelperEndpointsAuthAndRoundtrip(t *testing.T) {
 
 func TestLoginLimiterWindowAndReset(t *testing.T) {
 	l := newLoginLimiter("azo.lan")
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 3; i++ {
 		if !l.allow("Nurse1") {
 			t.Fatalf("attempt %d should be allowed", i+1)
 		}
 		l.recordFailure("nurse1")
 	}
-	for _, alias := range []string{"NURSE1", `azo\nurse1`, "nurse1@azo.lan"} {
+	for _, alias := range []string{"NURSE1", `azo\nurse1`, "nurse1@azo.lan", "nurse1@azoudenaarde.be"} {
 		if l.allow(alias) {
-			t.Fatalf("6th attempt for alias %q should be blocked", alias)
+			t.Fatalf("4th attempt for alias %q should be blocked", alias)
 		}
 	}
 	l.resetUser(`AZO\Nurse1`)
@@ -667,7 +667,7 @@ func TestLoginLimiterWindowAndReset(t *testing.T) {
 	}
 
 	l2 := newLoginLimiter("azo.lan")
-	for i := 0; i < 15; i++ {
+	for i := 0; i < 10; i++ {
 		u := fmt.Sprintf("user%d", i)
 		if !l2.allow(u) {
 			t.Fatalf("global attempt %d should be allowed", i+1)
@@ -675,7 +675,7 @@ func TestLoginLimiterWindowAndReset(t *testing.T) {
 		l2.recordFailure(u)
 	}
 	if l2.allow("brandnew") {
-		t.Fatal("global 16th failure window should block new users")
+		t.Fatal("global 11th failure window should block new users")
 	}
 }
 

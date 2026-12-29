@@ -557,25 +557,45 @@ func (a *App) Run(ctx context.Context) {
 		}
 		sam, upn, disp, ehrUser, err := searchADByCandidates(a.cfg.Domain, candidates, a.cfg.EHRADAttribute)
 		if err != nil {
-			logf("smartcard badge (mode=%s, id=%s) not yet enrolled or in AD (%v) - prompting one-time enrollment login", a.cfg.BadgeIDMode, maskBadgeID(badgeKey), err)
-			a.m.idp.setPendingEnrollBadge(badgeKey)
-			a.m.ev <- event{kind: "badge_prompt", adUser: badgeKey}
+			logf("smartcard badge (mode=%s, id=%s) not recognized (%v)", a.cfg.BadgeIDMode, maskBadgeID(badgeKey), err)
+			a.m.ev <- event{kind: "badge_unknown", sub: badgeKey}
 			return
 		}
 		logf("smartcard badge (mode=%s, id=%s) matched AD user %s (%s, %s, ehr=%q)", a.cfg.BadgeIDMode, maskBadgeID(badgeKey), sam, upn, disp, ehrUser)
 
-		// Check if we have active cached shift credentials for this nurse:
+		// Check if we have active cached shift credentials for this nurse,
+		// and re-verify against AD so password resets or lockouts revoke cached unlock.
 		if cred, ok := getShiftCredential(sam); ok && cred.password != "" {
-			if ehrUser == "" {
-				ehrUser = cred.ehrUser
+			if a.cfg.Domain != "" && (a.m.idp.entraEnabled() || !mockIDPEnabled) {
+				if verifiedSAM, verifiedUPN, verifiedEHR, verr := lookupADUser(a.cfg.Domain, sam, cred.password, a.cfg.EHRADAttribute); verr != nil {
+					logf("cached shift credential for %s rejected by AD (%v) - clearing cache and prompting for password", sam, verr)
+					clearShiftCredential(sam)
+				} else {
+					sam = verifiedSAM
+					if verifiedUPN != "" {
+						upn = verifiedUPN
+					}
+					if verifiedEHR != "" {
+						ehrUser = verifiedEHR
+					} else if ehrUser == "" {
+						ehrUser = cred.ehrUser
+					}
+					logf("active shift password re-verified with AD for %s - unlocking", sam)
+					a.m.idp.triggerBadgeLoginWithPassword(sam, upn, ehrUser, cred.password)
+					return
+				}
+			} else {
+				if ehrUser == "" {
+					ehrUser = cred.ehrUser
+				}
+				logf("active shift password found for %s - unlocking instantly with credentials", sam)
+				a.m.idp.triggerBadgeLoginWithPassword(sam, upn, ehrUser, cred.password)
+				return
 			}
-			logf("active shift password found for %s - unlocking instantly with credentials", sam)
-			a.m.idp.triggerBadgeLoginWithPassword(sam, upn, ehrUser, cred.password)
-		} else {
-			logf("no active shift password for %s - notifying login screen to prompt for password", sam)
-			a.m.idp.setPendingBadgeWithUID(badgeKey, sam, upn, disp)
-			a.m.ev <- event{kind: "badge_prompt", sub: upn, adUser: sam}
 		}
+		logf("no active shift password for %s - notifying login screen to prompt for password", sam)
+		a.m.idp.setPendingBadgeWithUID(badgeKey, sam, upn, disp)
+		a.m.ev <- event{kind: "badge_prompt", sub: upn, adUser: sam}
 	}, func(err error, transient bool) {
 		a.m.idp.setBadgeIndicator("fail")
 		if !transient && a.cfg.BadgeIDMode == "desfire" {
@@ -622,6 +642,40 @@ func (w *winSvc) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.St
 
 // ------------------------------------------------------------ install/remove
 
+// isTrustedInstallPath reports whether exe is a clean, local absolute path inside
+// Program Files or Program Files (x86) so a SYSTEM service cannot be registered
+// from a user-writable directory.
+func isTrustedInstallPath(exe string) bool {
+	s := strings.TrimSpace(exe)
+	if s == "" || strings.HasPrefix(s, `\\`) || !filepath.IsAbs(s) {
+		return false
+	}
+	for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return r == '\\' || r == '/' }) {
+		if seg == ".." {
+			return false
+		}
+	}
+	clean := strings.ToLower(filepath.Clean(s))
+	pf := os.Getenv("ProgramFiles")
+	if pf == "" {
+		pf = `C:\Program Files`
+	}
+	pf86 := os.Getenv("ProgramFiles(x86)")
+	if pf86 == "" {
+		pf86 = `C:\Program Files (x86)`
+	}
+	for _, r := range []string{pf, pf86} {
+		rc := strings.ToLower(filepath.Clean(r))
+		if !strings.HasSuffix(rc, `\`) {
+			rc += `\`
+		}
+		if strings.HasPrefix(clean, rc) {
+			return true
+		}
+	}
+	return false
+}
+
 func install(args []string) {
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
 	var cfgPath string
@@ -637,6 +691,9 @@ func install(args []string) {
 
 	cfg, srcCfg := parseConfig("install", parseArgs, filepath.Join(programData(), "profiles"))
 	exe, _ := os.Executable()
+	if !isTrustedInstallPath(exe) {
+		log.Fatalf("refusing to register service from %q: copy cow-fus.exe to C:\\Program Files\\cow-fus\\cow-fus.exe before running install", exe)
+	}
 	if err := os.MkdirAll(cfg.ProfileRoot, 0o750); err != nil {
 		log.Fatal(err)
 	}
@@ -668,7 +725,10 @@ func install(args []string) {
 
 	profICACLS := []string{cfg.ProfileRoot, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"}
 	if strings.TrimSpace(kioskUser) != "" {
-		profICACLS = append(profICACLS, strings.TrimSpace(kioskUser)+":(OI)(CI)M")
+		u := strings.TrimSpace(kioskUser)
+		// Grant RX on profiles root itself and inherit-only Modify on children so the
+		// kiosk account cannot rename, delete, or turn profiles into a junction.
+		profICACLS = append(profICACLS, u+":RX", u+":(OI)(CI)(IO)M")
 	} else {
 		log.Printf("NOTE: -kiosk-user not specified; %s restricted to SYSTEM/Administrators only", cfg.ProfileRoot)
 	}

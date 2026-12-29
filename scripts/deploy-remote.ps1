@@ -496,7 +496,7 @@ public static class Win32LsaAutologonSecure {
             icacls "C:\Program Files\cow-fus" /grant "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
             icacls "C:\ProgramData\cow-fus" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:RX" | Out-Null
             icacls "C:\ProgramData\cow-fus\cow-fus.toml" /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
-            icacls "C:\ProgramData\cow-fus\profiles" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${fullUser}:(OI)(CI)M" | Out-Null
+            icacls "C:\ProgramData\cow-fus\profiles" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${fullUser}:RX" "${fullUser}:(OI)(CI)(IO)M" | Out-Null
 
             try {
                 $Account = New-Object System.Security.Principal.NTAccount($fullUser)

@@ -224,3 +224,40 @@ func TestLockClearsOwnerPass(t *testing.T) {
 		t.Fatalf("state = %v, want LOCKED", m.st)
 	}
 }
+
+func TestIsReparsePointNormalAndMissing(t *testing.T) {
+	dir := t.TempDir()
+	rp, err := isReparsePoint(dir)
+	if err != nil || rp {
+		t.Fatalf("normal temp dir: rp=%v err=%v", rp, err)
+	}
+	missing := filepath.Join(dir, "does-not-exist")
+	rp, err = isReparsePoint(missing)
+	if err != nil || rp {
+		t.Fatalf("missing path: rp=%v err=%v", rp, err)
+	}
+}
+
+func TestUnknownBadgeDoesNotResetActiveOrLocked(t *testing.T) {
+	ev := make(chan event, 4)
+	h := newHub()
+	p := newIdP(Config{Addr: "127.0.0.1:8765"}, h, ev)
+	m := &Machine{cfg: Config{Addr: "127.0.0.1:8765"}, hub: h, idp: p, ev: ev, st: stActive, owner: "nurse1@example.org", ownerAD: "nurse1"}
+
+	m.handle(event{kind: "badge_unknown", sub: "DEADBEEF1234"})
+	if m.st != stActive || m.owner != "nurse1@example.org" {
+		t.Fatalf("active session disrupted by unknown badge: st=%v owner=%q", m.st, m.owner)
+	}
+	if uid, ok := p.getPendingEnrollBadge(); ok || uid != "" {
+		t.Fatalf("unknown badge should not arm enrollment while session is active: uid=%q ok=%v", uid, ok)
+	}
+
+	m.st = stLocked
+	m.handle(event{kind: "badge_unknown", sub: "DEADBEEF1234"})
+	if m.st != stLocked {
+		t.Fatalf("locked session reset by unknown badge: st=%v", m.st)
+	}
+	if uid, ok := p.getPendingEnrollBadge(); !ok || uid != "DEADBEEF1234" {
+		t.Fatalf("expected pending enroll badge on locked screen, got uid=%q ok=%v", uid, ok)
+	}
+}

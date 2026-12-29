@@ -26,7 +26,7 @@ intranet_url = ""
 # Optional comma-separated extra domains for Edge --auth-server-allowlist
 auth_allowlist = ""
 
-# Microsoft Entra ID OIDC settings (leave empty to use the built-in mock IdP)
+# Optional Entra ID Seamless SSO settings (disables mock IdP and adds Entra domains to --auth-server-allowlist; password auth uses AD LDAP)
 tenant_id = "00000000-0000-0000-0000-000000000000"
 client_id = "00000000-0000-0000-0000-000000000000"
 
