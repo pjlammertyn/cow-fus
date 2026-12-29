@@ -1,15 +1,14 @@
 //go:build windows
 
-// kws-sso-poc is a standalone proof-of-concept tool to test automated KWS Java 21
-// SSO login and logout via Java Access Bridge (the same engine used by cow-fus).
-// It reads EHR settings (app, ehr_window_title, ehr_login_dialog, ehr_user_field,
-// ehr_pass_field, ehr_ok_button, ehr_logout_button, ehr_jab_dll) from cow-fus.toml,
-// with any CLI flags taking precedence.
+// ehr-sso-poc is a standalone proof-of-concept tool to test automated EHR SSO
+// login and logout across JAB, WPF (.NET), UIA, browser, Win32, keys, and auto
+// backends (the same engine used by cow-fus).
+// It reads EHR settings from cow-fus.toml, with any CLI flags taking precedence.
 //
 // Usage:
 //
-//	kws-sso-poc.exe -user plamme3 -pass "MyPassword"
-//	kws-sso-poc.exe -config C:\ProgramData\cow-fus\cow-fus.toml plamme3 "MyPassword"
+//	ehr-sso-poc.exe -user plamme3 -pass "MyPassword"
+//	ehr-sso-poc.exe -config C:\ProgramData\cow-fus\cow-fus.toml -type wpf -user alice
 package main
 
 import (
@@ -24,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"cow-fus/internal/jab"
+	"cow-fus/internal/ehr"
 )
 
 const (
@@ -33,19 +32,13 @@ const (
 
 type pocConfig struct {
 	App string
-	EHR jab.Config
+	EHR ehr.Config
 }
 
 func defaultPOCConfig() pocConfig {
 	return pocConfig{
 		App: defaultApp,
-		EHR: jab.Config{
-			WindowTitle: "KWS",
-			LoginDialog: "Login",
-			UserField:   "Loginnaam",
-			PassField:   "Paswoord",
-			OKButton:    "OK",
-		},
+		EHR: ehr.Config{},
 	}
 }
 
@@ -98,28 +91,48 @@ func loadTOML(path string, c *pocConfig) error {
 			if val != "" {
 				c.App = val
 			}
+		case "ehr_type":
+			t, err := ehr.ValidateType(val)
+			if err != nil {
+				return fmt.Errorf("line %d (ehr_type): %w", lineNo, err)
+			}
+			c.EHR.Type = t
 		case "ehr_window_title":
-			if val != "" {
-				c.EHR.WindowTitle = val
-			}
+			c.EHR.WindowTitle = strings.TrimSpace(val)
+		case "ehr_window_class":
+			c.EHR.WindowClass = strings.TrimSpace(val)
 		case "ehr_login_dialog":
-			if val != "" {
-				c.EHR.LoginDialog = val
-			}
+			c.EHR.LoginDialog = strings.TrimSpace(val)
 		case "ehr_user_field":
-			if val != "" {
-				c.EHR.UserField = val
-			}
+			c.EHR.UserField = strings.TrimSpace(val)
+		case "ehr_user_id":
+			c.EHR.UserID = strings.TrimSpace(val)
 		case "ehr_pass_field":
-			if val != "" {
-				c.EHR.PassField = val
-			}
+			c.EHR.PassField = strings.TrimSpace(val)
+		case "ehr_pass_id":
+			c.EHR.PassID = strings.TrimSpace(val)
 		case "ehr_ok_button":
-			if val != "" {
-				c.EHR.OKButton = val
-			}
+			c.EHR.OKButton = strings.TrimSpace(val)
+		case "ehr_ok_id":
+			c.EHR.OKID = strings.TrimSpace(val)
 		case "ehr_logout_button":
 			c.EHR.LogoutButton = strings.TrimSpace(val)
+		case "ehr_logout_id":
+			c.EHR.LogoutID = strings.TrimSpace(val)
+		case "ehr_logout_shortcut":
+			if s := strings.TrimSpace(val); s != "" {
+				if _, err := ehr.ParseShortcut(s); err != nil {
+					return fmt.Errorf("line %d (ehr_logout_shortcut): %w", lineNo, err)
+				}
+				c.EHR.LogoutShortcut = s
+			} else {
+				c.EHR.LogoutShortcut = ""
+			}
+		case "ehr_logout_url":
+			if err := ehr.ValidateLogoutURL(val); err != nil {
+				return fmt.Errorf("line %d (ehr_logout_url): %w", lineNo, err)
+			}
+			c.EHR.LogoutURL = strings.TrimSpace(val)
 		case "ehr_jab_dll":
 			c.EHR.DLLPath = strings.TrimSpace(val)
 		}
@@ -168,17 +181,25 @@ func main() {
 	pass := flag.String("pass", "", "KWS password (or pass as 2nd positional arg)")
 	appFlag := flag.String("app", "", "Override EHR command line from cow-fus.toml")
 	jnlpURL := flag.String("url", "", "Optional extra URL/argument to pass to the EHR launcher")
+	ehrType := flag.String("type", "", "Override ehr_type (jab, wpf, uia, browser, win32, keys, auto)")
 	jabDLL := flag.String("jab-dll", "", "Override ehr_jab_dll from cow-fus.toml")
 	winTitle := flag.String("window", "", "Override ehr_window_title from cow-fus.toml")
+	winClass := flag.String("window-class", "", "Override ehr_window_class from cow-fus.toml")
 	loginDlg := flag.String("login-dialog", "", "Override ehr_login_dialog from cow-fus.toml")
 	userField := flag.String("user-field", "", "Override ehr_user_field from cow-fus.toml")
+	userID := flag.String("user-id", "", "Override ehr_user_id from cow-fus.toml")
 	passField := flag.String("pass-field", "", "Override ehr_pass_field from cow-fus.toml")
+	passID := flag.String("pass-id", "", "Override ehr_pass_id from cow-fus.toml")
 	okBtn := flag.String("ok-button", "", "Override ehr_ok_button from cow-fus.toml")
+	okID := flag.String("ok-id", "", "Override ehr_ok_id from cow-fus.toml")
 	logoutBtn := flag.String("logout-button", "", "Override ehr_logout_button from cow-fus.toml")
+	logoutID := flag.String("logout-id", "", "Override ehr_logout_id from cow-fus.toml")
+	logoutShortcut := flag.String("logout-shortcut", "", "Override ehr_logout_shortcut from cow-fus.toml")
+	logoutURL := flag.String("logout-url", "", "Override ehr_logout_url from cow-fus.toml")
 	firstWaitDur := flag.Duration("first-wait", 30*time.Second, "Wait time before logout after the first login")
 	waitDur := flag.Duration("wait", 20*time.Second, "Wait time between login -> logout (after first cycle) and logout -> login")
-	startTimeout := flag.Duration("start-timeout", 90*time.Second, "Max time to wait for KWS Login dialog on startup")
-	noLaunch := flag.Bool("no-launch", false, "Skip launching EHR app (attach to already-running KWS)")
+	startTimeout := flag.Duration("start-timeout", 90*time.Second, "Max time to wait for EHR Login window on startup")
+	noLaunch := flag.Bool("no-launch", false, "Skip launching EHR app (attach to already-running EHR)")
 	flag.Parse()
 
 	if *user == "" && flag.NArg() >= 1 {
@@ -189,14 +210,17 @@ func main() {
 		*pass = flag.Arg(1)
 	}
 	if *pass == "" {
+		*pass = os.Getenv("EHR_POC_PASS")
+	}
+	if *pass == "" {
 		*pass = os.Getenv("KWS_POC_PASS")
 	}
 	if cliPassSupplied {
-		log.Printf("WARNING: password supplied via CLI argument (prefer KWS_POC_PASS env var to avoid process list exposure)")
+		log.Printf("WARNING: password supplied via CLI argument (prefer EHR_POC_PASS env var to avoid process list exposure)")
 	}
 	if *user == "" || *pass == "" {
-		fmt.Fprintf(os.Stderr, "Usage: %s [-config cow-fus.toml] -user <kws_user> [-pass <password>] [flags]\n", os.Args[0])
-		fmt.Fprintf(os.Stderr, "   or: KWS_POC_PASS=<password> %s [-config cow-fus.toml] -user <kws_user>\n\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "Usage: %s [-config cow-fus.toml] -user <ehr_user> [-pass <password>] [flags]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "   or: EHR_POC_PASS=<password> %s [-config cow-fus.toml] -user <ehr_user>\n\n", os.Args[0])
 		flag.PrintDefaults()
 		os.Exit(2)
 	}
@@ -210,12 +234,19 @@ func main() {
 	} else if *cfgPath != "" {
 		log.Fatalf("Config file not found: %s", *cfgPath)
 	} else {
-		log.Printf("No cow-fus.toml found; using built-in KWS defaults")
+		log.Printf("No cow-fus.toml found; using built-in defaults")
 	}
 
 	// CLI flag overrides
 	if *appFlag != "" {
 		pc.App = *appFlag
+	}
+	if *ehrType != "" {
+		t, err := ehr.ValidateType(*ehrType)
+		if err != nil {
+			log.Fatalf("Invalid -type: %v", err)
+		}
+		pc.EHR.Type = t
 	}
 	if *jabDLL != "" {
 		pc.EHR.DLLPath = *jabDLL
@@ -223,36 +254,65 @@ func main() {
 	if *winTitle != "" {
 		pc.EHR.WindowTitle = *winTitle
 	}
+	if *winClass != "" {
+		pc.EHR.WindowClass = *winClass
+	}
 	if *loginDlg != "" {
 		pc.EHR.LoginDialog = *loginDlg
 	}
 	if *userField != "" {
 		pc.EHR.UserField = *userField
 	}
+	if *userID != "" {
+		pc.EHR.UserID = *userID
+	}
 	if *passField != "" {
 		pc.EHR.PassField = *passField
+	}
+	if *passID != "" {
+		pc.EHR.PassID = *passID
 	}
 	if *okBtn != "" {
 		pc.EHR.OKButton = *okBtn
 	}
+	if *okID != "" {
+		pc.EHR.OKID = *okID
+	}
 	if *logoutBtn != "" {
 		pc.EHR.LogoutButton = *logoutBtn
 	}
+	if *logoutID != "" {
+		pc.EHR.LogoutID = *logoutID
+	}
+	if *logoutShortcut != "" {
+		if _, err := ehr.ParseShortcut(*logoutShortcut); err != nil {
+			log.Fatalf("Invalid -logout-shortcut: %v", err)
+		}
+		pc.EHR.LogoutShortcut = *logoutShortcut
+	}
+	if *logoutURL != "" {
+		if err := ehr.ValidateLogoutURL(*logoutURL); err != nil {
+			log.Fatalf("Invalid -logout-url: %v", err)
+		}
+		pc.EHR.LogoutURL = *logoutURL
+	}
+	pc.EHR = pc.EHR.WithDefaults()
 
-	if err := jab.EnsureAccessBridgeEnabled(); err != nil {
-		log.Printf("WARNING: could not ensure .accessibility.properties: %v", err)
+	if err := ehr.EnsureBackendReady(pc.EHR); err != nil {
+		log.Printf("WARNING: backend setup (%s): %v", pc.EHR.Type, err)
 	} else {
-		log.Printf("Java Access Bridge enabled in %%USERPROFILE%%\\.accessibility.properties")
+		log.Printf("EHR SSO backend ready: type=%s", pc.EHR.Type)
 	}
 
 	if !*noLaunch {
-		if jab.IsEHRRunning(0, pc.EHR) {
+		if ehr.IsEHRRunning(0, pc.EHR) {
 			log.Printf("EHR window (%q) already detected; skipping launch", pc.EHR.WindowTitle)
 		} else {
-			exe, args := jab.SplitCommandLine(pc.App)
+			exe, args := ehr.SplitCommandLine(pc.App)
 			if *jnlpURL != "" {
 				args = append(args, *jnlpURL)
 			}
+			exe, args = ehr.PrepareAppCommand(pc.EHR, exe, args)
 			log.Printf("Starting EHR: %q %v (dir=%q)", exe, args, filepath.Dir(exe))
 			cmd := exec.Command(exe, args...)
 			if dir := filepath.Dir(exe); dir != "" && dir != "." {
@@ -265,12 +325,15 @@ func main() {
 		}
 	}
 
-	client := jab.NewClient(pc.EHR.DLLPath)
+	client := ehr.NewClient()
 
 	waitForLoginScreen := func(maxWait time.Duration) error {
+		if pc.EHR.LoginDialog == "" {
+			return nil
+		}
 		deadline := time.Now().Add(maxWait)
 		for {
-			if jab.IsLoginDialogVisible(0, pc.EHR) {
+			if ehr.IsLoginDialogVisible(0, pc.EHR) {
 				log.Printf("Login dialog %q is ready", pc.EHR.LoginDialog)
 				return nil
 			}

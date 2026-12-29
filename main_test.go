@@ -97,13 +97,21 @@ func TestLoadTOML(t *testing.T) {
 			`close_grace = "7s"`,
 			`profiles = 'C:\profiles'`,
 			`sso_ehr = true`,
+			`ehr_type = "wpf"`,
 			`ehr_ad_attribute = "extensionAttribute2"`,
 			`ehr_window_title = "EHR"`,
+			`ehr_window_class = "HwndWrapper*"`,
 			`ehr_login_dialog = "Sign In"`,
 			`ehr_user_field = "User"`,
+			`ehr_user_id = "txtUser"`,
 			`ehr_pass_field = "Pass"`,
+			`ehr_pass_id = "txtPass"`,
 			`ehr_ok_button = "Go"`,
+			`ehr_ok_id = "btnOk"`,
 			`ehr_logout_button = "Logout"`,
+			`ehr_logout_id = "btnLogout"`,
+			`ehr_logout_shortcut = "Ctrl+Shift+L"`,
+			`ehr_logout_url = "https://ehr.hospital.lan/logout"`,
 			`ehr_jab_dll = 'C:\Java\jab.dll'`,
 		}, "\n")
 		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
@@ -123,8 +131,12 @@ func TestLoadTOML(t *testing.T) {
 			c.Desfire.Offset != 4 || c.Desfire.Length != 6 || c.Desfire.Format != "packed_bcd" || c.Desfire.Digits != 8 {
 			t.Fatalf("unexpected desfire config: %+v", c.Desfire)
 		}
-		if c.EHRADAttribute != "extensionAttribute2" || c.EHR.WindowTitle != "EHR" ||
-			c.EHR.LoginDialog != "Sign In" || c.EHR.LogoutButton != "Logout" || c.EHR.DLLPath != `C:\Java\jab.dll` {
+		if c.EHRADAttribute != "extensionAttribute2" || c.EHR.Type != "wpf" || c.EHR.WindowTitle != "EHR" ||
+			c.EHR.WindowClass != "HwndWrapper*" || c.EHR.LoginDialog != "Sign In" ||
+			c.EHR.UserID != "txtUser" || c.EHR.PassID != "txtPass" || c.EHR.OKID != "btnOk" ||
+			c.EHR.LogoutButton != "Logout" || c.EHR.LogoutID != "btnLogout" ||
+			c.EHR.LogoutShortcut != "Ctrl+Shift+L" || c.EHR.LogoutURL != "https://ehr.hospital.lan/logout" ||
+			c.EHR.DLLPath != `C:\Java\jab.dll` {
 			t.Fatalf("unexpected EHR config: %+v", c.EHR)
 		}
 		if c.IntranetURL != "https://intranet.hospital.lan" || c.AuthAllowlist != "sso.hospital.lan" {
@@ -143,6 +155,9 @@ func TestLoadTOML(t *testing.T) {
 		{"negative desfire_digits", `desfire_digits = -1`},
 		{"bad duration", `t1 = "forever"`},
 		{"bad bool", `debug = maybe`},
+		{"invalid ehr_type", `ehr_type = "selenium"`},
+		{"invalid ehr_logout_shortcut", `ehr_logout_shortcut = "Ctrl+Bogus"`},
+		{"invalid ehr_logout_url", `ehr_logout_url = "javascript:alert(1)"`},
 	}
 	for _, tc := range errCases {
 		t.Run(tc.name, func(t *testing.T) {

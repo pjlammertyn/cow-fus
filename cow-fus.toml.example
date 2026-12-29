@@ -60,13 +60,29 @@ desfire_length = 3           # Number of bytes to read (3 for EE0003, 10 for Ned
 desfire_format = "binary_be" # "binary_be", "binary_le", "packed_bcd", or "ascii"
 desfire_digits = 6           # Zero-pad output to N digits (e.g. 6 -> "003807"; 0 = strip leading zeros)
 
-# Automated EHR SSO login/logout via Java Access Bridge
-sso_ehr           = false
-ehr_ad_attribute  = "extensionAttribute1" # AD attribute for EHR username: "sAMAccountName" (or empty) or e.g. "extensionAttribute1"
-ehr_window_title  = "KWS"                 # Prefix of the main EHR window title
-ehr_login_dialog  = "Login"               # Title of the EHR login dialog
-ehr_user_field    = "Loginnaam"           # Swing UI accessible name of the username field in the Login dialog
-ehr_pass_field    = "Paswoord"            # Swing UI accessible name of the password field in the Login dialog
-ehr_ok_button     = "OK"                  # Accessible name of the login submit button
-ehr_logout_button = ""                    # Optional JAB logout button/menu name (empty = Ctrl+L shortcut)
-ehr_jab_dll       = ""                    # Optional path to windowsaccessbridge-64.dll (empty = auto-detect)
+# Automated EHR SSO login/logout
+# Supported ehr_type values:
+#   "jab"     - Java Swing via Java Access Bridge (default; applies KWS defaults if fields left empty)
+#   "wpf"     - WPF / .NET desktop apps via Windows UI Automation (prefers HwndWrapper* windows)
+#   "uia"     - Generic Windows UI Automation (WinForms, WinUI 3/UWP, Electron, Qt, modern Win32)
+#   "browser" - Edge/Chrome/Chromium/Firefox web EHR (adds --force-renderer-accessibility; supports ehr_logout_url)
+#   "win32"   - Classic Win32 child controls (Edit/Button/Static via WM_SETTEXT & BM_CLICK)
+#   "keys"    - Generic window + Unicode keyboard fallback (username, Tab, password, Enter)
+#   "auto"    - Detect backend from window class (SunAwt* -> jab, Chrome/Mozilla -> browser, HwndWrapper* -> wpf, else uia -> win32)
+sso_ehr             = false
+ehr_type            = "jab"
+ehr_ad_attribute    = "extensionAttribute1" # AD attribute for EHR username: "sAMAccountName" (or empty) or e.g. "extensionAttribute1"
+ehr_window_title    = "KWS"                 # Main EHR window title prefix/substring
+ehr_window_class    = ""                    # Optional Win32 class filter (exact or trailing '*' prefix, e.g. "HwndWrapper*")
+ehr_login_dialog    = "Login"               # Separate login dialog title (leave empty for single-window WPF/browser login)
+ehr_user_field      = "Loginnaam"           # Accessible name / label of the username field
+ehr_user_id         = ""                    # Optional UIA AutomationId or numeric Win32 control ID for username
+ehr_pass_field      = "Paswoord"            # Accessible name / label of the password field
+ehr_pass_id         = ""                    # Optional UIA AutomationId or numeric Win32 control ID for password
+ehr_ok_button       = "OK"                  # Accessible name / text of the login submit button
+ehr_ok_id           = ""                    # Optional UIA AutomationId or numeric Win32 control ID for submit button
+ehr_logout_button   = ""                    # Optional logout button/menu/link name
+ehr_logout_id       = ""                    # Optional UIA AutomationId or numeric Win32 control ID for logout control
+ehr_logout_shortcut = "Ctrl+L"              # Logout hotkey (e.g. "Ctrl+L", "Ctrl+Shift+Q", or "none" to disable)
+ehr_logout_url      = ""                    # Optional http(s) logout URL navigated when ehr_type = "browser"
+ehr_jab_dll         = ""                    # Optional path to windowsaccessbridge-64.dll (jab/auto only; empty = auto-detect)

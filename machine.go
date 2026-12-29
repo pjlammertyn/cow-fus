@@ -16,7 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
-	"cow-fus/internal/jab"
+	"cow-fus/internal/ehr"
 )
 
 type state int
@@ -67,9 +67,9 @@ type Config struct {
 	AuthAllowlist string // Optional comma-separated extra domains for --auth-server-allowlist
 	TenantID       string // Entra ID Directory (tenant) ID
 	ClientID       string // Entra ID Application (client) ID
-	SSOEHR         bool   // Enable automated EHR SSO login/logout via Java Access Bridge
+	SSOEHR         bool   // Enable automated EHR SSO login/logout (see ehr_type)
 	EHRADAttribute string // AD attribute holding the EHR username (e.g. extensionAttribute1)
-	EHR            jab.Config
+	EHR            ehr.Config
 	BadgeIDMode    string // "uid" (card UID) or "desfire" (encrypted DESFire data via desfire_key)
 	Desfire       DesfireConfig
 	Windowed      bool
@@ -854,18 +854,26 @@ func (m *Machine) ehrLogin(user, pass string) {
 		return
 	}
 	cmd := helperCmd{
-		Cmd:          "ehrlogin",
-		PIDs:         pids,
-		Username:     user,
-		Password:     pass,
-		WindowTitle:  m.cfg.EHR.WindowTitle,
-		LoginDialog:  m.cfg.EHR.LoginDialog,
-		UserField:    m.cfg.EHR.UserField,
-		PassField:    m.cfg.EHR.PassField,
-		OKButton:     m.cfg.EHR.OKButton,
-		LogoutButton: m.cfg.EHR.LogoutButton,
-		JABDLL:       m.cfg.EHR.DLLPath,
-		TimeoutMs:    30000,
+		Cmd:            "ehrlogin",
+		PIDs:           pids,
+		Username:       user,
+		Password:       pass,
+		EHRType:        m.cfg.EHR.Type,
+		WindowTitle:    m.cfg.EHR.WindowTitle,
+		WindowClass:    m.cfg.EHR.WindowClass,
+		LoginDialog:    m.cfg.EHR.LoginDialog,
+		UserField:      m.cfg.EHR.UserField,
+		UserID:         m.cfg.EHR.UserID,
+		PassField:      m.cfg.EHR.PassField,
+		PassID:         m.cfg.EHR.PassID,
+		OKButton:       m.cfg.EHR.OKButton,
+		OKID:           m.cfg.EHR.OKID,
+		LogoutButton:   m.cfg.EHR.LogoutButton,
+		LogoutID:       m.cfg.EHR.LogoutID,
+		LogoutShortcut: m.cfg.EHR.LogoutShortcut,
+		LogoutURL:      m.cfg.EHR.LogoutURL,
+		JABDLL:         m.cfg.EHR.DLLPath,
+		TimeoutMs:      30000,
 	}
 	logf("EHR SSO: requesting login for %q", user)
 	if err := m.hub.Send(cmd, 45*time.Second); err != nil {
@@ -878,13 +886,20 @@ func (m *Machine) ehrLogout() error {
 		return nil
 	}
 	cmd := helperCmd{
-		Cmd:          "ehrlogout",
-		PIDs:         m.appJob.PIDs(),
-		WindowTitle:  m.cfg.EHR.WindowTitle,
-		LoginDialog:  m.cfg.EHR.LoginDialog,
-		LogoutButton: m.cfg.EHR.LogoutButton,
-		JABDLL:       m.cfg.EHR.DLLPath,
-		TimeoutMs:    15000,
+		Cmd:            "ehrlogout",
+		PIDs:           m.appJob.PIDs(),
+		EHRType:        m.cfg.EHR.Type,
+		WindowTitle:    m.cfg.EHR.WindowTitle,
+		WindowClass:    m.cfg.EHR.WindowClass,
+		LoginDialog:    m.cfg.EHR.LoginDialog,
+		PassField:      m.cfg.EHR.PassField,
+		PassID:         m.cfg.EHR.PassID,
+		LogoutButton:   m.cfg.EHR.LogoutButton,
+		LogoutID:       m.cfg.EHR.LogoutID,
+		LogoutShortcut: m.cfg.EHR.LogoutShortcut,
+		LogoutURL:      m.cfg.EHR.LogoutURL,
+		JABDLL:         m.cfg.EHR.DLLPath,
+		TimeoutMs:      15000,
 	}
 	logf("EHR SSO: requesting logout")
 	if err := m.hub.Send(cmd, 25*time.Second); err != nil {
@@ -946,9 +961,12 @@ func (m *Machine) startApp() {
 	if m.appJob.Active() > 0 {
 		return
 	}
-	exe, args := jab.SplitCommandLine(m.cfg.App)
+	exe, args := ehr.SplitCommandLine(m.cfg.App)
 	if exe == "" {
 		return
+	}
+	if m.cfg.SSOEHR {
+		exe, args = ehr.PrepareAppCommand(m.cfg.EHR, exe, args)
 	}
 	m.appJob.Kill()
 	job, err := NewJob()
@@ -979,7 +997,7 @@ func (m *Machine) closeOtherApps() {
 	if graceMs <= 0 {
 		graceMs = 2000
 	}
-	exe, _ := jab.SplitCommandLine(m.cfg.App)
+	exe, _ := ehr.SplitCommandLine(m.cfg.App)
 	keepTitle := ""
 	if m.cfg.SSOEHR {
 		keepTitle = m.cfg.EHR.WindowTitle

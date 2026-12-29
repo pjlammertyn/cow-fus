@@ -26,7 +26,7 @@ import (
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 
-	"cow-fus/internal/jab"
+	"cow-fus/internal/ehr"
 )
 
 const svcName = "cow-fus"
@@ -56,13 +56,7 @@ func defaultConfig(defProfiles string) Config {
 		ClientID:       os.Getenv("COW_CLIENT_ID"),
 		SSOEHR:         false,
 		EHRADAttribute: "extensionAttribute1",
-		EHR: jab.Config{
-			WindowTitle: "KWS",
-			LoginDialog: "Login",
-			UserField:   "Loginnaam",
-			PassField:   "Paswoord",
-			OKButton:    "OK",
-		},
+		EHR: ehr.Config{},
 		Desfire: DesfireConfig{
 			AID:    "EE0003",
 			KeyNo:  1,
@@ -356,28 +350,48 @@ func loadTOML(path string, c *Config) error {
 			c.SSOEHR = b
 		case "ehr_ad_attribute":
 			c.EHRADAttribute = strings.TrimSpace(val)
+		case "ehr_type":
+			t, err := ehr.ValidateType(val)
+			if err != nil {
+				return fmt.Errorf("line %d (ehr_type): %w", lineNo, err)
+			}
+			c.EHR.Type = t
 		case "ehr_window_title":
-			if val != "" {
-				c.EHR.WindowTitle = val
-			}
+			c.EHR.WindowTitle = strings.TrimSpace(val)
+		case "ehr_window_class":
+			c.EHR.WindowClass = strings.TrimSpace(val)
 		case "ehr_login_dialog":
-			if val != "" {
-				c.EHR.LoginDialog = val
-			}
+			c.EHR.LoginDialog = strings.TrimSpace(val)
 		case "ehr_user_field":
-			if val != "" {
-				c.EHR.UserField = val
-			}
+			c.EHR.UserField = strings.TrimSpace(val)
+		case "ehr_user_id":
+			c.EHR.UserID = strings.TrimSpace(val)
 		case "ehr_pass_field":
-			if val != "" {
-				c.EHR.PassField = val
-			}
+			c.EHR.PassField = strings.TrimSpace(val)
+		case "ehr_pass_id":
+			c.EHR.PassID = strings.TrimSpace(val)
 		case "ehr_ok_button":
-			if val != "" {
-				c.EHR.OKButton = val
-			}
+			c.EHR.OKButton = strings.TrimSpace(val)
+		case "ehr_ok_id":
+			c.EHR.OKID = strings.TrimSpace(val)
 		case "ehr_logout_button":
 			c.EHR.LogoutButton = strings.TrimSpace(val)
+		case "ehr_logout_id":
+			c.EHR.LogoutID = strings.TrimSpace(val)
+		case "ehr_logout_shortcut":
+			if s := strings.TrimSpace(val); s != "" {
+				if _, err := ehr.ParseShortcut(s); err != nil {
+					return fmt.Errorf("line %d (ehr_logout_shortcut): %w", lineNo, err)
+				}
+				c.EHR.LogoutShortcut = s
+			} else {
+				c.EHR.LogoutShortcut = ""
+			}
+		case "ehr_logout_url":
+			if err := ehr.ValidateLogoutURL(val); err != nil {
+				return fmt.Errorf("line %d (ehr_logout_url): %w", lineNo, err)
+			}
+			c.EHR.LogoutURL = strings.TrimSpace(val)
 		case "ehr_jab_dll":
 			c.EHR.DLLPath = strings.TrimSpace(val)
 		default:

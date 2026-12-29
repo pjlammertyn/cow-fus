@@ -91,7 +91,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           go build -mod=readonly -trimpath -o cow-fus.exe .
           go build -mod=readonly -trimpath -tags mockidp -o cow-fus-mock.exe .
-          go build -mod=readonly -trimpath -o kws-sso-poc.exe ./cmd/kws-sso-poc
+          go build -mod=readonly -trimpath -o ehr-sso-poc.exe ./cmd/ehr-sso-poc
 
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

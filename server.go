@@ -109,14 +109,22 @@ type helperCmd struct {
 	Share        string   `json:"share,omitempty"`
 	Shared       string   `json:"shared,omitempty"`
 	Personal     string   `json:"personal,omitempty"`
-	WindowTitle  string   `json:"window_title,omitempty"`
-	LoginDialog  string   `json:"login_dialog,omitempty"`
-	UserField    string   `json:"user_field,omitempty"`
-	PassField    string   `json:"pass_field,omitempty"`
-	OKButton     string   `json:"ok_button,omitempty"`
-	LogoutButton string   `json:"logout_button,omitempty"`
-	JABDLL       string   `json:"jab_dll,omitempty"`
-	TimeoutMs    int      `json:"timeout_ms,omitempty"`
+	EHRType        string   `json:"ehr_type,omitempty"`
+	WindowTitle    string   `json:"window_title,omitempty"`
+	WindowClass    string   `json:"window_class,omitempty"`
+	LoginDialog    string   `json:"login_dialog,omitempty"`
+	UserField      string   `json:"user_field,omitempty"`
+	UserID         string   `json:"user_id,omitempty"`
+	PassField      string   `json:"pass_field,omitempty"`
+	PassID         string   `json:"pass_id,omitempty"`
+	OKButton       string   `json:"ok_button,omitempty"`
+	OKID           string   `json:"ok_id,omitempty"`
+	LogoutButton   string   `json:"logout_button,omitempty"`
+	LogoutID       string   `json:"logout_id,omitempty"`
+	LogoutShortcut string   `json:"logout_shortcut,omitempty"`
+	LogoutURL      string   `json:"logout_url,omitempty"`
+	JABDLL         string   `json:"jab_dll,omitempty"`
+	TimeoutMs      int      `json:"timeout_ms,omitempty"`
 }
 
 type hub struct {

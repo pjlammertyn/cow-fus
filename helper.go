@@ -23,7 +23,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
-	"cow-fus/internal/jab"
+	"cow-fus/internal/ehr"
 )
 
 var (
@@ -547,17 +547,7 @@ func runHelper(args []string) {
 	// Clean up any stale mapped drives and Explorer windows from previous sessions
 	unmapUserDrives()
 
-	// Ensure Java Access Bridge is enabled for the kiosk user so Java Swing EHRs (e.g. KWS) expose controls.
-	if err := jab.EnsureAccessBridgeEnabled(); err != nil {
-		log.Printf("helper: EnsureAccessBridgeEnabled: %v", err)
-	}
-	var jabClient *jab.Client
-	getJAB := func(dllPath string) *jab.Client {
-		if jabClient == nil {
-			jabClient = jab.NewClient(dllPath)
-		}
-		return jabClient
-	}
+	ehrClient := ehr.NewClient()
 
 	client := &http.Client{Timeout: 20 * time.Second}
 	call := func(method, path string) (*http.Response, error) {
@@ -686,31 +676,46 @@ func runHelper(args []string) {
 		case "openexplorer":
 			go spawnNativeExplorer(c.Share)
 		case "ehrlogin":
-			jcfg := jab.Config{
-				DLLPath:      c.JABDLL,
-				WindowTitle:  c.WindowTitle,
-				LoginDialog:  c.LoginDialog,
-				UserField:    c.UserField,
-				PassField:    c.PassField,
-				OKButton:     c.OKButton,
-				LogoutButton: c.LogoutButton,
-				AllowedPIDs:  c.PIDs,
+			ecfg := ehr.Config{
+				Type:           c.EHRType,
+				DLLPath:        c.JABDLL,
+				WindowTitle:    c.WindowTitle,
+				WindowClass:    c.WindowClass,
+				LoginDialog:    c.LoginDialog,
+				UserField:      c.UserField,
+				UserID:         c.UserID,
+				PassField:      c.PassField,
+				PassID:         c.PassID,
+				OKButton:       c.OKButton,
+				OKID:           c.OKID,
+				LogoutButton:   c.LogoutButton,
+				LogoutID:       c.LogoutID,
+				LogoutShortcut: c.LogoutShortcut,
+				LogoutURL:      c.LogoutURL,
+				AllowedPIDs:    c.PIDs,
 			}
 			timeout := time.Duration(c.TimeoutMs) * time.Millisecond
-			if err := getJAB(c.JABDLL).Login(ds.def, jcfg, c.Username, c.Password, timeout); err != nil {
+			if err := ehrClient.Login(ds.def, ecfg, c.Username, c.Password, timeout); err != nil {
 				cmdErr = err
 				log.Printf("helper: ehrlogin failed: %v", err)
 			}
 		case "ehrlogout":
-			jcfg := jab.Config{
-				DLLPath:      c.JABDLL,
-				WindowTitle:  c.WindowTitle,
-				LoginDialog:  c.LoginDialog,
-				LogoutButton: c.LogoutButton,
-				AllowedPIDs:  c.PIDs,
+			ecfg := ehr.Config{
+				Type:           c.EHRType,
+				DLLPath:        c.JABDLL,
+				WindowTitle:    c.WindowTitle,
+				WindowClass:    c.WindowClass,
+				LoginDialog:    c.LoginDialog,
+				PassField:      c.PassField,
+				PassID:         c.PassID,
+				LogoutButton:   c.LogoutButton,
+				LogoutID:       c.LogoutID,
+				LogoutShortcut: c.LogoutShortcut,
+				LogoutURL:      c.LogoutURL,
+				AllowedPIDs:    c.PIDs,
 			}
 			timeout := time.Duration(c.TimeoutMs) * time.Millisecond
-			if err := getJAB(c.JABDLL).Logout(ds.def, jcfg, timeout); err != nil {
+			if err := ehrClient.Logout(ds.def, ecfg, timeout); err != nil {
 				cmdErr = err
 				log.Printf("helper: ehrlogout failed: %v", err)
 			}

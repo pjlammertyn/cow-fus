@@ -21,11 +21,11 @@
       "args": ["run", "-config", "${workspaceFolder}/cow-fus.toml", "-debug"]
     },
     {
-      "name": "kws-sso-poc: Run",
+      "name": "ehr-sso-poc: Run",
       "type": "go",
       "request": "launch",
       "mode": "debug",
-      "program": "${workspaceFolder}/cmd/kws-sso-poc",
+      "program": "${workspaceFolder}/cmd/ehr-sso-poc",
       "cwd": "${workspaceFolder}"
     },
     {

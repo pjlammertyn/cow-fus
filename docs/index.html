@@ -142,7 +142,7 @@
           </article>
           <article class="card">
             <h3>Optional EHR SSO &amp; Screensaver</h3>
-            <p>Automates login and logout for Java Swing EHR clients via Java Access Bridge (<code>windowsaccessbridge-64.dll</code>), failing closed by terminating the EHR process if logout fails. Blanks the lock screen after 5 minutes of inactivity.</p>
+            <p>Automates login and logout via configurable <code>ehr_type</code> backends: Java Access Bridge (<code>jab</code>), WPF/.NET (<code>wpf</code>), UI Automation (<code>uia</code>), browsers (<code>browser</code>), Win32 (<code>win32</code>), keyboard fallback (<code>keys</code>), or <code>auto</code>. Fails closed on logout failure and blanks the lock screen after 5 minutes of inactivity.</p>
           </article>
         </div>
       </div>
@@ -205,7 +205,7 @@
 
             <rect class="svg-box" x="492" y="278" width="182" height="62" rx="8"/>
             <text class="svg-box-title" x="506" y="303">Optional EHR Client</text>
-            <text class="svg-box-sub" x="506" y="322">Java Access Bridge SSO</text>
+            <text class="svg-box-sub" x="506" y="322">JAB, WPF, UIA, Browser, Win32</text>
 
             <rect class="svg-box" x="686" y="278" width="182" height="62" rx="8"/>
             <text class="svg-box-title" x="700" y="303">File Explorer</text>
