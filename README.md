@@ -6,6 +6,7 @@
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6.svg)](#requirements)
 [![Status](https://img.shields.io/badge/status-alpha-orange.svg)](#build--quick-start)
+[![Website](https://img.shields.io/badge/website-GitHub%20Pages-2e7dd1.svg)](https://pjlammertyn.github.io/cow-fus/)
 
 ---
 
@@ -220,4 +221,4 @@ npm --prefix web test
 go test -race ./...
 ```
 
-GitHub Actions CI (`.github/workflows/ci.yml`) runs frontend and Windows Go checks; pushing a `v*` tag triggers `.github/workflows/release.yml` to publish a Windows-only release (`cow-fus_<tag>_windows_amd64.zip` and `checksums.txt`).
+GitHub Actions CI (`.github/workflows/ci.yml`) runs frontend and Windows Go checks; pushing a `v*` tag triggers `.github/workflows/release.yml` to publish a Windows-only release (`cow-fus_<tag>_windows_amd64.zip` and `checksums.txt`). The static project website in `docs/` deploys to GitHub Pages via `.github/workflows/pages.yml` once `Settings -> Pages -> Source: GitHub Actions` is enabled.

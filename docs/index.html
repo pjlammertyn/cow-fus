@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>cow-fus — Fast User Switching for Healthcare Workstations</title>
+  <meta name="description" content="Open-source Windows Fast User Switching (FUS) for healthcare Computers on Wheels (COWs / WOWs) with PC/SC RFID/NFC badge tap-and-go, Active Directory/Entra ID, and strict desktop isolation.">
+  <meta property="og:title" content="cow-fus — Fast User Switching for Healthcare Workstations">
+  <meta property="og:description" content="Lightweight, self-hosted tap-and-go badge switching for shared hospital Windows workstations.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://pjlammertyn.github.io/cow-fus/">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="site.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-logo" href="#top">
+        <svg class="logo-mark" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true" focusable="false">
+          <rect width="32" height="32" rx="7" fill="#10243a"/>
+          <rect x="2" y="2" width="28" height="28" rx="5.5" stroke="#2e7dd1" stroke-width="1.5" fill="none"/>
+          <rect x="6.5" y="10" width="12.5" height="12" rx="2" fill="#1b3a5c" stroke="#7cc4ff" stroke-width="1.5"/>
+          <rect x="9.5" y="13.5" width="4" height="3" rx="0.8" fill="#7cc4ff"/>
+          <path d="M22.5 13a5 5 0 0 1 0 6" stroke="#7cc4ff" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+          <path d="M25.5 10.5a8.5 8.5 0 0 1 0 11" stroke="#2e7dd1" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+        </svg>
+        <span>cow-fus</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <button
+          class="menu-button"
+          type="button"
+          popovertarget="site-menu"
+          popovertargetaction="toggle"
+          aria-controls="site-menu"
+        >
+          <svg class="menu-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+            <path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span>Menu</span>
+        </button>
+
+        <ul id="site-menu" class="site-menu" popover="auto">
+          <li><a href="#features">Features</a></li>
+          <li><a href="#architecture">Architecture</a></li>
+          <li><a href="#security">Security</a></li>
+          <li><a href="#quick-start">Quick Start</a></li>
+          <li><a href="#faq">FAQ</a></li>
+          <li><a class="nav-external" href="https://github.com/pjlammertyn/cow-fus/releases">Releases</a></li>
+          <li><a class="nav-external" href="https://github.com/pjlammertyn/cow-fus">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="top" class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Open-source Windows FUS &middot; Healthcare COWs &amp; WOWs</p>
+          <h1>Tap-and-go Fast User Switching for clinical workstations</h1>
+          <p class="hero-lead">
+            A lightweight, self-hosted alternative to enterprise tap-and-go platforms.
+            Run clinicians on a single shared Windows kiosk autologon account and swap
+            authenticated sessions instantly with PC/SC RFID/NFC badges &mdash; zero
+            per-seat license lock-in.
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="https://github.com/pjlammertyn/cow-fus/releases/latest">Download Windows Release</a>
+            <a class="btn btn-secondary" href="#quick-start">Quick Start</a>
+            <a class="btn btn-ghost" href="https://github.com/pjlammertyn/cow-fus">View Source on GitHub</a>
+          </div>
+          <p class="hero-meta">Windows 10 (21H2+) &amp; Windows 11 &middot; Single Go binary &middot; PC/SC smart card readers</p>
+        </div>
+
+        <aside class="hero-panel" aria-label="Runtime summary">
+          <div class="panel-header">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="panel-title">Session Snapshot</span>
+          </div>
+          <dl class="snapshot-list">
+            <div class="snapshot-item">
+              <dt>Session 0 Service</dt>
+              <dd><code>cow-fus.exe</code> controller, PC/SC watcher &amp; loopback IdP</dd>
+            </div>
+            <div class="snapshot-item">
+              <dt><code>winsta0\CowLock</code></dt>
+              <dd>Isolated lock &amp; login Edge kiosk desktop with 5m screensaver</dd>
+            </div>
+            <div class="snapshot-item">
+              <dt><code>winsta0\Default</code></dt>
+              <dd>UI Helper, <code>/app</code> work hub, Explorer &amp; optional EHR</dd>
+            </div>
+            <div class="snapshot-item">
+              <dt>Credential Cache</dt>
+              <dd>12-hour in-memory AES-256-GCM <code>shiftStore</code></dd>
+            </div>
+            <div class="snapshot-item">
+              <dt>Per-User Drives</dt>
+              <dd>Synchronous <code>G:</code>/<code>U:</code> mapping &amp; <code>Documents</code> redirect</dd>
+            </div>
+            <div class="snapshot-item">
+              <dt>Idle Timeouts</dt>
+              <dd><code>T1</code> lock while active &middot; <code>T2</code> reset while locked</dd>
+            </div>
+          </dl>
+        </aside>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Built for fast, safe clinical rounds</h2>
+          <p>Everything needed to move carts between clinicians in seconds without full Windows profile logons.</p>
+        </div>
+        <div class="card-grid">
+          <article class="card">
+            <h3>PC/SC Smart Card &amp; DESFire EV1</h3>
+            <p>Reads badges exclusively from physical Windows Smart Card (<code>winscard.dll</code>) readers such as DT584TM and HID OMNIKEY 5022. Keyboard-wedge input is disabled; supports explicit <code>desfire</code> (AES-authenticated EV1) or <code>uid</code> modes.</p>
+          </article>
+          <article class="card">
+            <h3>12-Hour Shift Credential Cache</h3>
+            <p>Clinicians enter their password once per shift. It stays in memory encrypted with AES-256-GCM (<code>shiftStore</code>) for 12 hours, enabling instant tap-to-lock and tap-to-switch without writing plaintext passwords to disk or logs.</p>
+          </article>
+          <article class="card">
+            <h3>Opt-In Badge Self-Enrollment</h3>
+            <p>Unrecognized badges open a 60-second prompt requiring explicit opt-in checkbox confirmation (with a cancel option) before linking after valid AD login. Mappings persist in <code>badges.json</code> and prune automatically after 12 hours.</p>
+          </article>
+          <article class="card">
+            <h3>Active Directory &amp; Entra ID</h3>
+            <p>Binds via native Windows LDAP (<code>wldap32.dll</code> with <code>LDAP_OPT_SIGN</code> and <code>LDAP_OPT_ENCRYPT</code>) for <code>employeeID</code> lookups and password verification, integrates with Entra ID OIDC / Seamless SSO, and ships a mock IdP fallback for testing.</p>
+          </article>
+          <article class="card">
+            <h3>Per-User Drives &amp; <code>/app</code> Hub</h3>
+            <p>Maps <code>G:</code> (<code>share_shared</code>) and <code>U:</code> (<code>share_personal</code> with <code>{username}</code>) synchronously and redirects <code>Documents</code> to <code>U:\</code>. Opens a disposable Edge profile at <code>/app</code> with Outlook, optional <code>intranet_url</code>, <code>/lock</code>, and <code>/signout</code>.</p>
+          </article>
+          <article class="card">
+            <h3>Optional EHR SSO &amp; Screensaver</h3>
+            <p>Automates login and logout for Java Swing EHR clients via Java Access Bridge (<code>windowsaccessbridge-64.dll</code>), failing closed by terminating the EHR process if logout fails. Blanks the lock screen after 5 minutes of inactivity.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Single binary, dual-desktop architecture</h2>
+          <p><code>cow-fus.exe</code> splits privileged session control in Session 0 from interactive UI isolation in Session 1.</p>
+        </div>
+
+        <figure class="arch-figure">
+          <svg class="arch-svg" viewBox="0 0 920 390" role="img" aria-labelledby="arch-svg-title arch-svg-desc">
+            <title id="arch-svg-title">cow-fus Session 0 and Session 1 architecture diagram</title>
+            <desc id="arch-svg-desc">Session 0 runs the cow-fus SYSTEM service with state machine, loopback HTTP server on 127.0.0.1:8765, PC/SC smart card watcher, and Job Object process spawner. Session 1 separates winsta0\CowLock containing the lock and login Edge kiosk browser from winsta0\Default containing the UI Helper, /app work browser, optional EHR client, and File Explorer with G: and U: drives.</desc>
+
+            <!-- Session 0 -->
+            <rect class="svg-group-s0" x="16" y="16" width="380" height="358" rx="14"/>
+            <text class="svg-group-title" x="34" y="46">Session 0: cow-fus service (SYSTEM)</text>
+
+            <rect class="svg-box" x="34" y="64" width="344" height="62" rx="10"/>
+            <text class="svg-box-title" x="50" y="90">State Machine (machine.go)</text>
+            <text class="svg-box-sub" x="50" y="110">BOOT / RESETTING / READY / ACTIVE / LOCKED</text>
+
+            <rect class="svg-box" x="34" y="140" width="344" height="62" rx="10"/>
+            <text class="svg-box-title" x="50" y="166">Loopback Server (server.go)</text>
+            <text class="svg-box-sub" x="50" y="186">127.0.0.1:8765 &middot; /login, /app, /lock, /signout, /helper/*</text>
+
+            <rect class="svg-box" x="34" y="216" width="344" height="62" rx="10"/>
+            <text class="svg-box-title" x="50" y="242">PC/SC Smart Card Watcher (badge.go)</text>
+            <text class="svg-box-sub" x="50" y="262">winscard.dll &middot; DESFire EV1 / UID &middot; AD LDAP</text>
+
+            <rect class="svg-box" x="34" y="292" width="344" height="62" rx="10"/>
+            <text class="svg-box-title" x="50" y="318">Process Spawner + Job Objects (winproc.go)</text>
+            <text class="svg-box-sub" x="50" y="338">KILL_ON_JOB_CLOSE &middot; Protected Helper DACL</text>
+
+            <!-- Session 1 -->
+            <rect class="svg-group-s1" x="456" y="16" width="448" height="358" rx="14"/>
+            <text class="svg-group-title" x="474" y="46">Session 1: Interactive Console (Kiosk Account)</text>
+
+            <!-- CowLock desktop -->
+            <rect class="svg-desk-lock" x="474" y="64" width="412" height="88" rx="10"/>
+            <text class="svg-desk-label" x="492" y="88">Desktop: winsta0\CowLock (Protected DACL)</text>
+            <rect class="svg-box" x="492" y="98" width="376" height="42" rx="8"/>
+            <text class="svg-box-title" x="508" y="118">Lock / Login Browser (Edge Kiosk)</text>
+            <text class="svg-box-sub" x="508" y="133">/login, /badge-poll, 5m screensaver</text>
+
+            <!-- Default desktop -->
+            <rect class="svg-desk-def" x="474" y="168" width="412" height="186" rx="10"/>
+            <text class="svg-desk-label" x="492" y="192">Desktop: winsta0\Default</text>
+
+            <rect class="svg-box" x="492" y="204" width="182" height="62" rx="8"/>
+            <text class="svg-box-title" x="506" y="229">UI Helper (helper.go)</text>
+            <text class="svg-box-sub" x="506" y="248">SwitchDesktop, hooks, drives</text>
+
+            <rect class="svg-box" x="686" y="204" width="182" height="62" rx="8"/>
+            <text class="svg-box-title" x="700" y="229">Work Browser (/app)</text>
+            <text class="svg-box-sub" x="700" y="248">Outlook, Intranet, Lock, Sign-off</text>
+
+            <rect class="svg-box" x="492" y="278" width="182" height="62" rx="8"/>
+            <text class="svg-box-title" x="506" y="303">Optional EHR Client</text>
+            <text class="svg-box-sub" x="506" y="322">Java Access Bridge SSO</text>
+
+            <rect class="svg-box" x="686" y="278" width="182" height="62" rx="8"/>
+            <text class="svg-box-title" x="700" y="303">File Explorer</text>
+            <text class="svg-box-sub" x="700" y="322">Mapped G: &amp; U: drives</text>
+
+            <!-- Connectors -->
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" class="svg-arrow-head"/>
+              </marker>
+            </defs>
+            <line class="svg-connector" x1="378" y1="162" x2="492" y2="119" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+            <line class="svg-connector" x1="378" y1="184" x2="492" y2="230" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+            <line class="svg-connector" x1="378" y1="322" x2="474" y2="305" marker-end="url(#arrow)"/>
+            <text class="svg-edge-lbl" x="404" y="131">HTTP</text>
+            <text class="svg-edge-lbl" x="400" y="218">AES-GCM</text>
+            <text class="svg-edge-lbl" x="404" y="330">Spawn</text>
+          </svg>
+        </figure>
+
+        <ol class="lifecycle" aria-label="State machine lifecycle">
+          <li><strong>BOOT</strong><span>Wait for Session 1 helper</span></li>
+          <li><strong>RESETTING</strong><span>Wipe profiles &amp; temp files</span></li>
+          <li><strong>READY</strong><span>Show <code>CowLock</code> login screen</span></li>
+          <li><strong>ACTIVE</strong><span>Map <code>G:</code>/<code>U:</code>, open <code>/app</code></span></li>
+          <li><strong>LOCKED</strong><span><code>T1</code> idle, <code>Win+L</code>, or own badge</span></li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="security" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Windows OS primitives &amp; security model</h2>
+          <p>Hardened around native Windows desktop, Job Object, DPAPI, and NTFS controls.</p>
+        </div>
+        <div class="card-grid">
+          <article class="card">
+            <h3>Dual Desktops &amp; Protected DACL</h3>
+            <p>Clinician apps run on <code>winsta0\Default</code>; the lock/login browser is isolated on <code>winsta0\CowLock</code> with a Protected DACL granting full control only to <code>SYSTEM</code> and <code>Administrators</code>, stripping <code>DESKTOP_SWITCHDESKTOP</code> from interactive processes.</p>
+          </article>
+          <article class="card">
+            <h3>Job Objects &amp; Encrypted IPC</h3>
+            <p>Every spawned child runs inside a Job Object with <code>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</code>. The helper receives its token via env var (cleared immediately), applies a Protected Process/Thread DACL, and exchanges AES-256-GCM timestamp-checked commands.</p>
+          </article>
+          <article class="card">
+            <h3>Session, Temp &amp; Drive Isolation</h3>
+            <p>On logout, timeout reset, or user switch, <code>cow-fus</code> clears the clipboard, restores <code>Documents</code>, unmaps <code>G:</code>/<code>U:</code>, clears <code>HKCU\Network</code> and <code>MountPoints2</code>, wipes kiosk <code>%TEMP%</code>, <code>Downloads</code>, and <code>Desktop</code>, and protects shell processes by verified executable path.</p>
+          </article>
+          <article class="card">
+            <h3>CSRF &amp; Strict Session Cookies</h3>
+            <p><code>/authorize</code> exchanges a single-use claim for an <code>HttpOnly</code>, <code>SameSite=Strict</code> <code>flow_tok</code> cookie (never on Edge&rsquo;s command line). <code>/app</code> actions require <code>X-CSRF-Token</code>. Edge profiles disable password saving and implicit WAM sign-in.</p>
+          </article>
+          <article class="card">
+            <h3>Kiosk Policies &amp; <code>Win+L</code> Intercept</h3>
+            <p>Enforces HKLM and per-user kiosk policies (<code>DisableLockWorkstation</code>, <code>HideFastUserSwitching</code>, <code>DisableTaskMgr</code>, <code>NoLogoff</code>, <code>StartMenuLogOff</code>, <code>DisableChangePassword</code>, <code>NoClose</code>) and routes <code>Win+L</code> into the <code>cow-fus</code> lock screen.</p>
+          </article>
+          <article class="card">
+            <h3>Strict NTFS ACLs &amp; DPAPI Secrets</h3>
+            <p>Disables inheritance on <code>C:\ProgramData\cow-fus</code> and restricts <code>cow-fus.toml</code> to <code>SYSTEM</code> and <code>Administrators</code>. <code>desfire_key</code> values are encrypted with machine-scoped Windows DPAPI (<code>LocalMachine</code>, entropy <code>cow-fus-desfire-v1</code>).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="quick-start" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Quick start</h2>
+          <p>Requires Windows 10 (21H2+) or 11, Go 1.25+, Node.js 24+, AD/LDAP, and a PC/SC smart card reader.</p>
+        </div>
+
+        <ol class="steps">
+          <li class="step">
+            <h3>Build from source</h3>
+            <p><code>web/dist/</code> is gitignored, so bundle the Vite frontend before running <code>go build</code>, which embeds it into <code>cow-fus.exe</code>.</p>
+            <div class="copyable">
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="cmd-build" aria-label="Copy build commands">
+                  <svg class="ico-copy" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="2" fill="none"/><path d="M5 15V6a2 2 0 0 1 2-2h9" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+                  <svg class="ico-check" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M5 12.5 9.5 17 19 7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+              <pre tabindex="0"><code id="cmd-build">npm --prefix web ci
+npm --prefix web run build
+go build -o cow-fus.exe .</code></pre>
+            </div>
+          </li>
+
+          <li class="step">
+            <h3>Configure <code>cow-fus.toml</code></h3>
+            <p>Copy <code>cow-fus.toml.example</code> to <code>cow-fus.toml</code> (gitignored). In service mode, <code>badge_id_mode</code> is required unless <code>desfire_key</code> is set.</p>
+            <div class="copyable">
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="cmd-config" aria-label="Copy sample cow-fus.toml configuration">
+                  <svg class="ico-copy" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="2" fill="none"/><path d="M5 15V6a2 2 0 0 1 2-2h9" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+                  <svg class="ico-check" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M5 12.5 9.5 17 19 7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+              <pre tabindex="0"><code id="cmd-config">addr           = "127.0.0.1:8765"
+domain         = "example.lan"
+share_shared   = '\\filesrvr.example.lan\Shared'
+share_personal = '\\filesrvr.example.lan\personal\{username}'
+intranet_url   = ""
+auth_allowlist = ""
+
+t1            = "120s"
+t2            = "3600s"
+badge_id_mode = "desfire"
+desfire_key   = "" # Supply via SecureString prompt at deploy time</code></pre>
+            </div>
+          </li>
+
+          <li class="step">
+            <h3>Deploy remotely over WinRM HTTPS</h3>
+            <p>Build <code>web/dist/</code> first, then run <code>deploy-remote.ps1</code>. Use <code>-KioskCredential</code> or interactive <code>SecureString</code> prompts for credentials and <code>desfire_key</code>.</p>
+            <div class="copyable">
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="cmd-deploy" aria-label="Copy remote deploy PowerShell command">
+                  <svg class="ico-copy" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="2" fill="none"/><path d="M5 15V6a2 2 0 0 1 2-2h9" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+                  <svg class="ico-check" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M5 12.5 9.5 17 19 7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+              <pre tabindex="0"><code id="cmd-deploy">.\scripts\deploy-remote.ps1 `
+    -ComputerName "COW01" `
+    -Credential (Get-Credential) `
+    -KioskUser "example.lan\kioskuser" `
+    -UseSSL `
+    -SkipReboot</code></pre>
+            </div>
+          </li>
+
+          <li class="step">
+            <h3>Run tests</h3>
+            <p>Frontend unit tests run via Vitest on any OS; Go tests run with the race detector on Windows (and in GitHub Actions CI).</p>
+            <div class="copyable">
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="cmd-test" aria-label="Copy test commands">
+                  <svg class="ico-copy" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="2" fill="none"/><path d="M5 15V6a2 2 0 0 1 2-2h9" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+                  <svg class="ico-check" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M5 12.5 9.5 17 19 7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+              <pre tabindex="0"><code id="cmd-test">npm --prefix web test
+go test -race ./...</code></pre>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="faq" class="section">
+      <div class="container faq-wrap">
+        <div class="section-head">
+          <h2>Frequently asked questions</h2>
+        </div>
+        <div class="accordion">
+          <details>
+            <summary>How does cow-fus avoid slow Windows profile switching?</summary>
+            <div class="details-body">
+              <p>Windows stays signed in to a single shared Active Directory kiosk account via autologon. When clinicians tap in, <code>cow-fus</code> swaps only the authenticated session layer (network drives, disposable Edge profile, and optional EHR login) instead of creating or loading full Windows user profiles.</p>
+            </div>
+          </details>
+          <details>
+            <summary>What happens when a clinician walks away or another clinician taps?</summary>
+            <div class="details-body">
+              <p>After idle timeout <code>T1</code>, pressing <code>Win+L</code>, clicking Lock, or tapping the active owner&rsquo;s badge, the screen switches to <code>winsta0\CowLock</code>. If the same clinician taps back before <code>T2</code>, their session resumes instantly. If another clinician taps with a cached 12-hour session, it switches directly; otherwise the previous session is reset (closing user apps, unmapping drives, wiping temp files) and prompts for login.</p>
+            </div>
+          </details>
+          <details>
+            <summary>How are clinician passwords and DESFire keys protected?</summary>
+            <div class="details-body">
+              <p>Clinician passwords are never written to disk or logs; they live only in memory encrypted with AES-256-GCM inside the 12-hour <code>shiftStore</code>. Plaintext <code>desfire_key</code> values are supplied via <code>SecureString</code> at deploy time, encrypted with machine-scoped Windows DPAPI (<code>LocalMachine</code>, entropy <code>cow-fus-desfire-v1</code>), and saved in <code>cow-fus.toml</code> restricted to <code>SYSTEM</code> and <code>Administrators</code>.</p>
+            </div>
+          </details>
+          <details>
+            <summary>What hardware and software are required?</summary>
+            <div class="details-body">
+              <p>Target workstations require Windows 10 (21H2+) or Windows 11 Pro/Enterprise, on-premises Active Directory (LDAP/Kerberos), a physical USB or integrated PC/SC RFID/NFC reader (e.g., DT584TM or HID OMNIKEY 5022), and local Administrator rights for deployment. Building from source requires Go 1.25+ on Windows and Node.js 24+.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-brand"><strong>cow-fus</strong> &mdash; Open-source Fast User Switching for healthcare COWs / WOWs.</p>
+      <ul class="footer-links">
+        <li><a href="https://github.com/pjlammertyn/cow-fus">Repository</a></li>
+        <li><a href="https://github.com/pjlammertyn/cow-fus/releases">Releases</a></li>
+        <li><a href="https://github.com/pjlammertyn/cow-fus/blob/main/README.md">README</a></li>
+        <li><a href="https://github.com/pjlammertyn/cow-fus/blob/main/cow-fus.toml.example">Example Config</a></li>
+        <li><a href="https://github.com/pjlammertyn/cow-fus/actions">CI &amp; Workflows</a></li>
+      </ul>
+    </div>
+  </footer>
+</body>
+</html>
