@@ -1,6 +1,7 @@
-import { LitElement, SignalWatcher, html } from './vendor/lit-signals.js';
+import { LitElement } from 'lit';
+import { SignalWatcher, html } from '@lit-labs/signals';
 
-class CowFusApp extends SignalWatcher(LitElement) {
+export class CowFusApp extends SignalWatcher(LitElement) {
 	createRenderRoot() {
 		return this;
 	}

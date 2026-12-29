@@ -115,6 +115,8 @@ stateDiagram-v2
 go build -o cow-fus.exe .
 ```
 
+Prebuilt frontend assets in `web/dist/` are committed and embedded into `cow-fus.exe`. If you edit files under `web/`, rebuild them first with `npm --prefix web run build` (see section 6).
+
 ### 2. Configure (`cow-fus.toml`)
 
 Copy [`cow-fus.toml.example`](cow-fus.toml.example) to `cow-fus.toml` (gitignored) and customize for your environment. At runtime the service reads `C:\ProgramData\cow-fus\cow-fus.toml`:
@@ -195,10 +197,12 @@ Enable or disable Windows Autologon without modifying `cow-fus` binaries, servic
 .\scripts\disable-autologon-remote.ps1 -ComputerName "COW01" -Credential (Get-Credential)
 ```
 
-### 6. Update Bundled Frontend Vendor Library
+### 6. Build & Test Frontend (Vite)
 
-To rebuild `web\vendor\lit-signals.js` (pinned `lit` + `@lit-labs/signals` bundled offline with `esbuild`):
+The frontend uses Vite to bundle `web/{login,app,retry,debug}.js` and `web/style.css` (with `lit` and `@lit-labs/signals`) into `web/dist/`, which Go embeds into `cow-fus.exe`:
 
 ```powershell
-.\scripts\update-vendor.ps1
+npm --prefix web install
+npm --prefix web run build
+npm --prefix web test
 ```

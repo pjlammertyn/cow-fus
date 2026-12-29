@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -289,5 +290,389 @@ func TestHelperCmdEncryptDecryptReplayProtection(t *testing.T) {
 	}
 	if _, err := decryptHelperCmd(token, staleEnc); err == nil {
 		t.Fatal("expected stale helper payload timestamp to be rejected")
+	}
+}
+
+func claimFlowCookie(t *testing.T, handler http.Handler, p *idp, flow string) *http.Cookie {
+	t.Helper()
+	claim := p.SetFlow(flow)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/authorize?claim="+claim, nil))
+	for _, ck := range rec.Result().Cookies() {
+		if ck.Name == "flow_tok" {
+			return ck
+		}
+	}
+	t.Fatal("missing flow_tok cookie")
+	return nil
+}
+
+func TestCallbackAndAppSessionFlow(t *testing.T) {
+	ev := make(chan event, 8)
+	p := newIdP(Config{Addr: "127.0.0.1:8765", Domain: "azo.lan"}, newHub(), ev)
+	handler := p.Handler()
+
+	// Unauthenticated /app shows Not signed in
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Not signed in") {
+		t.Fatalf("unauthenticated /app: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	sid := "sess123"
+	p.mu.Lock()
+	p.sess[sid] = "nurse1@example.org"
+	p.sessAD[sid] = "nurse1"
+	p.mu.Unlock()
+
+	code := p.IssueCode(sid)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/cb?code="+code, nil))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/app" {
+		t.Fatalf("GET /cb: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	var sidCookie *http.Cookie
+	for _, ck := range rec.Result().Cookies() {
+		if ck.Name == "sid" {
+			sidCookie = ck
+		}
+	}
+	if sidCookie == nil || !sidCookie.HttpOnly || sidCookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("weak or missing sid cookie: %#v", sidCookie)
+	}
+
+	// Replay of the same code must fail
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/cb?code="+code, nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("replayed /cb: got %d, want 403", rec.Code)
+	}
+
+	// Expired code must fail
+	expCode := "expiredcode"
+	p.mu.Lock()
+	p.codes[expCode] = codeEntry{sid: sid, exp: time.Now().Add(-time.Second)}
+	p.mu.Unlock()
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/cb?code="+expCode, nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expired /cb: got %d, want 403", rec.Code)
+	}
+
+	// Authenticated /app renders cow-fus-app with expected attributes
+	req := httptest.NewRequest(http.MethodGet, "/app", nil)
+	req.AddCookie(sidCookie)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	body := rec.Body.String()
+	for _, want := range []string{
+		"<cow-fus-app",
+		`data-sub="nurse1@example.org"`,
+		`data-ad-display="azo.lan\nurse1"`,
+		`login_hint=nurse1%40example.org`,
+		`data-csrf="` + p.csrfToken(sid) + `"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("/app body missing %q: %s", want, body)
+		}
+	}
+}
+
+func TestAppActionsCSRFProtection(t *testing.T) {
+	ev := make(chan event, 8)
+	p := newIdP(Config{Addr: "127.0.0.1:8765"}, newHub(), ev)
+	handler := p.Handler()
+
+	sid := "csrfsess"
+	p.mu.Lock()
+	p.sess[sid] = "nurse1@example.org"
+	p.sessAD[sid] = "nurse1"
+	p.mu.Unlock()
+	sidCk := &http.Cookie{Name: "sid", Value: sid}
+	validToken := p.csrfToken(sid)
+
+	doPost := func(path, csrf string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.AddCookie(sidCk)
+		if csrf != "" {
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		r := httptest.NewRecorder()
+		handler.ServeHTTP(r, req)
+		return r
+	}
+
+	for _, path := range []string{"/lock", "/explorer", "/signout"} {
+		doPost(path, "")
+		doPost(path, "wrong-token")
+		select {
+		case e := <-ev:
+			t.Fatalf("%s without valid CSRF emitted event %#v", path, e)
+		default:
+		}
+	}
+
+	for _, tc := range []struct {
+		path string
+		kind string
+	}{
+		{"/lock", "lockbtn"},
+		{"/explorer", "explorer"},
+		{"/signout", "signout"},
+	} {
+		rec := doPost(tc.path, validToken)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("%s status = %d, want 303", tc.path, rec.Code)
+		}
+		select {
+		case e := <-ev:
+			if e.kind != tc.kind {
+				t.Fatalf("%s emitted %q, want %q", tc.path, e.kind, tc.kind)
+			}
+		default:
+			t.Fatalf("%s did not emit event", tc.path)
+		}
+	}
+
+	// /app/hb and /app/closed require valid CSRF
+	p.ResetAppState()
+	doPost("/app/closed", "wrong")
+	if p.AppTabClosed() {
+		t.Fatal("invalid CSRF on /app/closed should not mark tab closed")
+	}
+	doPost("/app/closed", validToken)
+	if !p.AppTabClosed() {
+		t.Fatal("valid CSRF on /app/closed should mark tab closed")
+	}
+	doPost("/app/hb", validToken)
+	if p.AppTabClosed() {
+		t.Fatal("valid CSRF on /app/hb should refresh heartbeat")
+	}
+}
+
+func TestBadgePollStatesAndClear(t *testing.T) {
+	ev := make(chan event, 8)
+	p := newIdP(Config{Addr: "127.0.0.1:8765"}, newHub(), ev)
+	handler := p.Handler()
+	flow := "pollflow"
+	ck := claimFlowCookie(t, handler, p, flow)
+
+	poll := func() map[string]any {
+		req := httptest.NewRequest(http.MethodGet, "/badge-poll?flow="+flow, nil)
+		req.AddCookie(ck)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /badge-poll: got %d, want 200", rec.Code)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return out
+	}
+
+	if got := poll(); got["status"] != "none" {
+		t.Fatalf("initial status = %v, want none", got["status"])
+	}
+
+	p.setBadgeIndicator("ok")
+	p.setPendingBadge("nurse1", "nurse1@azo.lan", "Nurse One")
+	got := poll()
+	if got["status"] != "need_password" || got["sam"] != "nurse1" || got["indicator"] != "ok" || got["indicatorSeq"].(float64) < 1 {
+		t.Fatalf("need_password poll = %#v", got)
+	}
+
+	// /badge-clear rejects unauthenticated request
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/badge-clear?flow="+flow, nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unauthenticated /badge-clear: got %d, want 403", rec.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/badge-clear?flow="+flow, nil)
+	req.AddCookie(ck)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("authenticated /badge-clear: got %d, want 200", rec.Code)
+	}
+	if got := poll(); got["status"] != "none" {
+		t.Fatalf("after clear status = %v, want none", got["status"])
+	}
+
+	p.setPendingEnrollBadge("aabbccdd")
+	if got := poll(); got["status"] != "enroll_badge" || got["badge"] != "AABBCCDD" {
+		t.Fatalf("enroll_badge poll = %#v", got)
+	}
+
+	p.clearPendingBadge()
+	p.setBadgeError("bad card")
+	if got := poll(); got["status"] != "badge_error" || got["message"] != "bad card" {
+		t.Fatalf("badge_error poll = %#v", got)
+	}
+}
+
+func TestDebugLogsEndpoint(t *testing.T) {
+	ev := make(chan event, 8)
+	// Debug disabled -> 404
+	pOff := newIdP(Config{Addr: "127.0.0.1:8765", Debug: false}, newHub(), ev)
+	rec := httptest.NewRecorder()
+	pOff.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/debug-logs", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("debug disabled: got %d, want 404", rec.Code)
+	}
+
+	p := newIdP(Config{Addr: "127.0.0.1:8765", Debug: true}, newHub(), ev)
+	handler := p.Handler()
+
+	// Unauthenticated -> 403
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/debug-logs", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unauthenticated /debug-logs: got %d, want 403", rec.Code)
+	}
+
+	logBufMu.Lock()
+	baseSeq := logSeq
+	logBufMu.Unlock()
+	logf("debug-endpoint-test-marker")
+
+	flow := "dbgflow"
+	flowCk := claimFlowCookie(t, handler, p, flow)
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/debug-logs?since=%d&flow=%s", baseSeq, flow), nil)
+	req.AddCookie(flowCk)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("flow_tok /debug-logs: got %d, want 200", rec.Code)
+	}
+	var payload struct {
+		Entries []logEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(payload.Entries) == 0 || payload.Entries[0].Msg != "debug-endpoint-test-marker" {
+		t.Fatalf("unexpected entries via flow_tok: %#v", payload.Entries)
+	}
+
+	// Also accessible via sid cookie
+	p.mu.Lock()
+	p.sess["dbgsid"] = "nurse1@azo.lan"
+	p.mu.Unlock()
+	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/debug-logs?since=%d", baseSeq), nil)
+	req.AddCookie(&http.Cookie{Name: "sid", Value: "dbgsid"})
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sid /debug-logs: got %d, want 200", rec.Code)
+	}
+}
+
+func TestHelperEndpointsAuthAndRoundtrip(t *testing.T) {
+	ev := make(chan event, 8)
+	h := newHub()
+	p := newIdP(Config{Addr: "127.0.0.1:8765"}, h, ev)
+	handler := p.Handler()
+
+	// All helper endpoints must reject missing/wrong token with 403
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/helper/hb"},
+		{http.MethodGet, "/helper/poll"},
+		{http.MethodPost, "/helper/ack?id=1"},
+		{http.MethodPost, "/helper/lock"},
+		{http.MethodPost, "/helper/explorer"},
+	} {
+		for _, tok := range []string{"", "wrong"} {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			if tok != "" {
+				req.Header.Set("X-Helper-Token", tok)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s %s (tok=%q): got %d, want 403", tc.method, tc.path, tok, rec.Code)
+			}
+		}
+	}
+
+	// /helper/hb updates Alive, Idle, ScreenSize
+	req := httptest.NewRequest(http.MethodPost, "/helper/hb?idle_ms=1500&sw=1280&sh=720", nil)
+	req.Header.Set("X-Helper-Token", h.token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !h.Alive() || h.Idle() != 1500*time.Millisecond {
+		t.Fatalf("hb failed: code=%d alive=%v idle=%v", rec.Code, h.Alive(), h.Idle())
+	}
+	if w, ht := h.ScreenSize(); w != 1280 || ht != 720 {
+		t.Fatalf("ScreenSize = %dx%d, want 1280x720", w, ht)
+	}
+
+	// /helper/poll returns encrypted command decryptable with hub token
+	h.cmds <- helperCmd{ID: "cmd1", Cmd: "switch", Desktop: "lock"}
+	req = httptest.NewRequest(http.MethodGet, "/helper/poll", nil)
+	req.Header.Set("X-Helper-Token", h.token)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/helper/poll code = %d, want 200", rec.Code)
+	}
+	dec, err := decryptHelperCmd(h.token, rec.Body.Bytes())
+	if err != nil || dec.ID != "cmd1" || dec.Cmd != "switch" || dec.Desktop != "lock" {
+		t.Fatalf("decryptHelperCmd: dec=%#v err=%v", dec, err)
+	}
+
+	// /helper/lock and /helper/explorer emit events
+	for _, tc := range []struct {
+		path string
+		kind string
+	}{
+		{"/helper/lock", "lockbtn"},
+		{"/helper/explorer", "explorer"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+		req.Header.Set("X-Helper-Token", h.token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s code = %d, want 200", tc.path, rec.Code)
+		}
+		e := <-ev
+		if e.kind != tc.kind {
+			t.Fatalf("%s emitted %q, want %q", tc.path, e.kind, tc.kind)
+		}
+	}
+}
+
+func TestLoginLimiterWindowAndReset(t *testing.T) {
+	l := newLoginLimiter()
+	for i := 0; i < 5; i++ {
+		if !l.allow("Nurse1") {
+			t.Fatalf("attempt %d should be allowed", i+1)
+		}
+		l.recordFailure("nurse1")
+	}
+	if l.allow("NURSE1") {
+		t.Fatal("6th attempt for same user (case-insensitive) should be blocked")
+	}
+	l.resetUser("nurse1")
+	if !l.allow("nurse1") {
+		t.Fatal("resetUser should clear per-user counter")
+	}
+
+	l2 := newLoginLimiter()
+	for i := 0; i < 15; i++ {
+		u := fmt.Sprintf("user%d", i)
+		if !l2.allow(u) {
+			t.Fatalf("global attempt %d should be allowed", i+1)
+		}
+		l2.recordFailure(u)
+	}
+	if l2.allow("brandnew") {
+		t.Fatal("global 16th failure window should block new users")
 	}
 }

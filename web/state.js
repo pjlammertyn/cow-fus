@@ -1,3 +1,3 @@
-import { signal } from './vendor/lit-signals.js';
+import { signal } from '@lit-labs/signals';
 
 export const screensaverActive = signal(false);

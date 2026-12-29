@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend (Vite + Vitest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm --prefix web ci
+
+      - name: Run frontend tests
+        run: npm --prefix web test
+
+      - name: Build frontend
+        run: npm --prefix web run build
+
+  go-windows:
+    name: Go (windows-latest)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: stable
+
+      - name: Build frontend
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm --prefix web ci
+          npm --prefix web run build
+
+      - name: Verify Go modules
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          go mod verify
+          go mod tidy
+          git diff --exit-code go.mod go.sum
+
+      - name: Vet
+        run: go vet -mod=readonly ./...
+
+      - name: Test (race)
+        env:
+          CGO_ENABLED: "1"
+        run: go test -mod=readonly -v -race -shuffle=on -count=1 ./...
+
+      - name: Compile-check mockidp tests
+        run: go test -mod=readonly -tags mockidp -exec=true ./...
+
+      - name: Build Windows binaries
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          go build -mod=readonly -trimpath -o cow-fus.exe .
+          go build -mod=readonly -trimpath -tags mockidp -o cow-fus-mock.exe .
+          go build -mod=readonly -trimpath -o kws-sso-poc.exe ./cmd/kws-sso-poc
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

@@ -1,0 +1,149 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "go: build",
+      "type": "shell",
+      "command": "go build -mod=readonly -trimpath -o cow-fus.exe .",
+      "options": {
+        "env": {
+          "GOOS": "windows",
+          "GOARCH": "amd64",
+          "CGO_ENABLED": "0"
+        }
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: build (mockidp)",
+      "type": "shell",
+      "command": "go build -mod=readonly -trimpath -tags mockidp -o cow-fus.exe .",
+      "options": {
+        "env": {
+          "GOOS": "windows",
+          "GOARCH": "amd64",
+          "CGO_ENABLED": "0"
+        }
+      },
+      "group": "build",
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: build kws-sso-poc",
+      "type": "shell",
+      "command": "go build -mod=readonly -trimpath -o kws-sso-poc.exe ./cmd/kws-sso-poc",
+      "options": {
+        "env": {
+          "GOOS": "windows",
+          "GOARCH": "amd64",
+          "CGO_ENABLED": "0"
+        }
+      },
+      "group": "build",
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: test all",
+      "type": "shell",
+      "command": "go test -mod=readonly -count=1 ./...",
+      "options": {
+        "env": {
+          "CGO_ENABLED": "0"
+        }
+      },
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: test race",
+      "type": "shell",
+      "command": "go test -mod=readonly -race ./...",
+      "group": "test",
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: test compile (windows)",
+      "type": "shell",
+      "command": "go test -mod=readonly -exec=true ./...",
+      "options": {
+        "env": {
+          "GOOS": "windows",
+          "GOARCH": "amd64",
+          "CGO_ENABLED": "0"
+        }
+      },
+      "group": "test",
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: vet",
+      "type": "shell",
+      "command": "go vet -mod=readonly ./...",
+      "options": {
+        "env": {
+          "GOOS": "windows",
+          "GOARCH": "amd64",
+          "CGO_ENABLED": "0"
+        }
+      },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: staticcheck",
+      "type": "shell",
+      "command": "staticcheck ./...",
+      "options": {
+        "env": {
+          "GOOS": "windows",
+          "GOARCH": "amd64"
+        }
+      },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: gosec",
+      "type": "shell",
+      "command": "gosec ./...",
+      "options": {
+        "env": {
+          "GOOS": "windows",
+          "GOARCH": "amd64"
+        }
+      },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: govulncheck",
+      "type": "shell",
+      "command": "govulncheck ./...",
+      "options": {
+        "env": {
+          "GOOS": "windows",
+          "GOARCH": "amd64"
+        }
+      },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "web: build",
+      "type": "shell",
+      "command": "npm --prefix web run build",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "web: test",
+      "type": "shell",
+      "command": "npm --prefix web test",
+      "group": "test",
+      "problemMatcher": []
+    }
+  ]
+}

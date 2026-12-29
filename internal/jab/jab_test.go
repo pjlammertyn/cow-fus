@@ -2,7 +2,12 @@
 
 package jab
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestIsTrustedProgramPath(t *testing.T) {
 	tests := []struct {
@@ -42,5 +47,56 @@ func TestPIDAllowed(t *testing.T) {
 	}
 	if pidAllowed(0, allowed) {
 		t.Fatal("expected PID 0 to be rejected")
+	}
+}
+
+func TestConfigWithDefaults(t *testing.T) {
+	def := (Config{WindowTitle: "  ", LoginDialog: ""}).withDefaults()
+	if def.WindowTitle != "KWS" || def.LoginDialog != "Login" || def.UserField != "Loginnaam" || def.PassField != "Paswoord" || def.OKButton != "OK" {
+		t.Fatalf("unexpected defaults: %+v", def)
+	}
+	custom := (Config{
+		WindowTitle: "MyEHR",
+		LoginDialog: "SignOn",
+		UserField:   "Account",
+		PassField:   "Secret",
+		OKButton:    "Submit",
+	}).withDefaults()
+	if custom.WindowTitle != "MyEHR" || custom.LoginDialog != "SignOn" || custom.UserField != "Account" || custom.PassField != "Secret" || custom.OKButton != "Submit" {
+		t.Fatalf("custom fields overwritten: %+v", custom)
+	}
+}
+
+func TestEnsureAccessBridgeEnabled(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("HOME", tmp)
+
+	if err := EnsureAccessBridgeEnabled(); err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	path := filepath.Join(tmp, ".accessibility.properties")
+	b1, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read properties: %v", err)
+	}
+	if !strings.Contains(string(b1), "com.sun.java.accessibility.AccessBridge") {
+		t.Fatalf("unexpected content: %q", string(b1))
+	}
+
+	// Idempotent when already enabled (keeps custom extra content).
+	custom := string(b1) + "extra=1\r\n"
+	if err := os.WriteFile(path, []byte(custom), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureAccessBridgeEnabled(); err != nil {
+		t.Fatalf("second call: %v", err)
+	}
+	b2, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b2) != custom {
+		t.Fatalf("second call modified existing file: got %q, want %q", string(b2), custom)
 	}
 }

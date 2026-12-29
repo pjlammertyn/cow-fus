@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-//go:embed web
+//go:embed web/*.html web/dist
 var webFS embed.FS
 
 var pageTemplates = loadPageTemplates()
@@ -37,7 +37,7 @@ func loadPageTemplates() map[string]*template.Template {
 }
 
 func webStaticHandler() http.Handler {
-	sub, err := fs.Sub(webFS, "web")
+	sub, err := fs.Sub(webFS, "web/dist")
 	if err != nil {
 		panic(err)
 	}

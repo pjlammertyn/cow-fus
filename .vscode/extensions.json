@@ -4,9 +4,10 @@
     "runem.lit-plugin",
     "tamasfe.even-better-toml",
     "ms-vscode.powershell",
-    "gitlab.gitlab-workflow",
     "mikestead.dotenv",
     "bierner.markdown-mermaid",
+    "davidanson.vscode-markdownlint",
+    "ms-azuretools.vscode-docker",
     "google.google-antigravity"
   ]
 }

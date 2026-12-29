@@ -1,9 +1,10 @@
-import { LitElement, SignalWatcher, signal, html, nothing } from './vendor/lit-signals.js';
+import { LitElement, nothing } from 'lit';
+import { SignalWatcher, signal, html } from '@lit-labs/signals';
 import { screensaverActive } from './state.js';
 
 const SCREENSAVER_MS = 5 * 60 * 1000; // 5 minuten
 
-class CowFusLogin extends SignalWatcher(LitElement) {
+export class CowFusLogin extends SignalWatcher(LitElement) {
 	// Light DOM (no Shadow DOM) so global /static/style.css applies directly.
 	createRenderRoot() {
 		return this;

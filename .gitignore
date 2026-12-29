@@ -1,10 +1,10 @@
 .agents/
 .claude/
+.gemini/
 .gortex/
 agent/
 .rules
 AGENTS.md
-skills-lock.json
 
 # If you prefer the allow list template instead of the deny list, see community template:
 # https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
@@ -38,3 +38,14 @@ go.work.sum
 
 # Local configuration with secrets
 cow-fus.toml
+
+# Frontend dependencies (web/dist is kept tracked so go build works without Node.js)
+web/node_modules/
+web/dist/
+
+# VS Code (ignore local files such as mcp.json)
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
+skills-lock.json

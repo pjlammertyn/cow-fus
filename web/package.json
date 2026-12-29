@@ -1,0 +1,19 @@
+{
+  "name": "cow-fus-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite build --watch",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@lit-labs/signals": "^0.1.3",
+    "lit": "^3.3.1"
+  },
+  "devDependencies": {
+    "happy-dom": "^21.0.4",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

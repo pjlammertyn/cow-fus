@@ -1,7 +1,8 @@
-import { LitElement, SignalWatcher, signal, html } from './vendor/lit-signals.js';
+import { LitElement } from 'lit';
+import { SignalWatcher, signal, html } from '@lit-labs/signals';
 import { screensaverActive } from './state.js';
 
-class CowFusDebugLog extends SignalWatcher(LitElement) {
+export class CowFusDebugLog extends SignalWatcher(LitElement) {
 	createRenderRoot() {
 		return this;
 	}
