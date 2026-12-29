@@ -91,7 +91,7 @@ func TestBrowserArgs(t *testing.T) {
 
 	m := &Machine{cfg: Config{Domain: "azo.lan", Windowed: false}, hub: h}
 	kiosk := m.browserArgs(`C:\prof`, "http://127.0.0.1:8765/authorize", true)
-	if !slices.Contains(kiosk, "--kiosk") || !slices.Contains(kiosk, "--window-size=1366,768") {
+	if !slices.Contains(kiosk, "--kiosk") || !slices.Contains(kiosk, "--window-size=1366,768") || !slices.Contains(kiosk, "--disable-dev-tools") {
 		t.Fatalf("unexpected kiosk args: %v", kiosk)
 	}
 
@@ -103,11 +103,22 @@ func TestBrowserArgs(t *testing.T) {
 
 	work := m.browserArgs(`C:\prof`, "http://127.0.0.1:8765/cb?code=1", false)
 	joined := strings.Join(work, " ")
-	if !strings.Contains(joined, "--auth-server-allowlist=*.azo.lan,") {
+	if !strings.Contains(joined, "--auth-server-allowlist=*.azo.lan") {
 		t.Fatalf("work args missing domain allowlist: %v", work)
+	}
+	if strings.Contains(joined, "azoudenaarde") || strings.Contains(joined, "microsoftazuread-sso") {
+		t.Fatalf("work args leaked hardcoded or unconfigured Entra domains: %v", work)
 	}
 	if strings.Contains(joined, "--auth-negotiate-delegate-allowlist") {
 		t.Fatalf("work args must not forward TGT delegation: %v", work)
+	}
+
+	m.cfg.TenantID = "tid"
+	m.cfg.ClientID = "cid"
+	m.cfg.AuthAllowlist = "sso.example.lan, *.intranet.lan"
+	workEntra := strings.Join(m.browserArgs(`C:\prof`, "http://127.0.0.1:8765/cb?code=1", false), " ")
+	if !strings.Contains(workEntra, "--auth-server-allowlist=*.azo.lan,*.microsoftazuread-sso.com,*.login.microsoftonline.com,sso.example.lan,*.intranet.lan") {
+		t.Fatalf("unexpected Entra+custom allowlist: %s", workEntra)
 	}
 }
 
@@ -183,5 +194,27 @@ func TestLogRingBuffer(t *testing.T) {
 	}
 	if filtered[0].Msg != "ring-entry-305" {
 		t.Fatalf("filtered[0].Msg = %q, want ring-entry-305", filtered[0].Msg)
+	}
+
+	logf("line1\r\nline2\nline3")
+	last := getRecentLogs(0)
+	if strings.ContainsAny(last[len(last)-1].Msg, "\r\n") {
+		t.Fatalf("logf did not strip newlines: %q", last[len(last)-1].Msg)
+	}
+
+	clearLogBuf()
+	if got := getRecentLogs(0); len(got) != 0 {
+		t.Fatalf("clearLogBuf left %d entries", len(got))
+	}
+}
+
+func TestLockClearsOwnerPass(t *testing.T) {
+	ev := make(chan event, 4)
+	h := newHub()
+	p := newIdP(Config{Addr: "127.0.0.1:8765"}, h, ev)
+	m := &Machine{cfg: Config{Addr: "127.0.0.1:8765"}, sp: &Spawner{debug: true}, hub: h, idp: p, ev: ev, ownerPass: "supersecret"}
+	m.lock("test")
+	if m.ownerPass != "" {
+		t.Fatal("lock() did not clear m.ownerPass")
 	}
 }

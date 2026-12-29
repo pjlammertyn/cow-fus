@@ -168,11 +168,22 @@ func lookupADUserByBadge(adDomain, badgeInput, ehrAttr string) (samAccountName, 
 	return searchADByCandidates(adDomain, candidates, ehrAttr)
 }
 
+func maskBadgeID(id string) string {
+	s := strings.TrimSpace(id)
+	if s == "" {
+		return ""
+	}
+	if len(s) <= 4 {
+		return "***"
+	}
+	return "***" + s[len(s)-4:]
+}
+
 func searchADByCandidates(adDomain string, candidates []string, ehrAttr string) (samAccountName, entraUPN, displayName, ehrUser string, err error) {
 	if len(candidates) == 1 {
-		logf("badge lookup: querying AD (%s) for employeeID=%s", adDomain, candidates[0])
+		logf("badge lookup: querying AD (%s) for employeeID=%s", adDomain, maskBadgeID(candidates[0]))
 	} else {
-		logf("badge lookup: querying AD (%s) for employeeID candidates %v", adDomain, candidates)
+		logf("badge lookup: querying AD (%s) with %d employeeID candidates", adDomain, len(candidates))
 	}
 	if adDomain == "" {
 		return "", "", "", "", errors.New("empty domain")
@@ -1023,6 +1034,12 @@ func formatDesfirePayload(payload []byte, format string, digits int) (string, er
 }
 
 func aesCBCEncrypt(key, iv, data []byte) ([]byte, error) {
+	if len(iv) != aes.BlockSize {
+		return nil, fmt.Errorf("invalid CBC IV length %d", len(iv))
+	}
+	if len(data) == 0 || len(data)%aes.BlockSize != 0 {
+		return nil, fmt.Errorf("invalid CBC plaintext length %d", len(data))
+	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -1033,6 +1050,12 @@ func aesCBCEncrypt(key, iv, data []byte) ([]byte, error) {
 }
 
 func aesCBCDecrypt(key, iv, data []byte) ([]byte, error) {
+	if len(iv) != aes.BlockSize {
+		return nil, fmt.Errorf("invalid CBC IV length %d", len(iv))
+	}
+	if len(data) == 0 || len(data)%aes.BlockSize != 0 {
+		return nil, fmt.Errorf("invalid CBC ciphertext length %d", len(data))
+	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -1341,6 +1364,6 @@ func saveEnrolledBadge(badgeUID, sam, upn, disp, ehrUser string) {
 	_ = os.MkdirAll(programData(), 0o750)
 	if b, err := json.MarshalIndent(m, "", "  "); err == nil {
 		_ = os.WriteFile(enrolledBadgeStorePath(), b, 0o600)
-		logf("enrolled badge UID %s -> %s (%s, ehr=%q)", key, sam, upn, ehrUser)
+		logf("enrolled badge UID %s -> %s (%s, ehr=%q)", maskBadgeID(key), sam, upn, ehrUser)
 	}
 }

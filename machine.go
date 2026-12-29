@@ -63,6 +63,8 @@ type Config struct {
 	Share         string // path or UNC share opened by explorer.exe
 	ShareShared   string // e.g. \\filesrvr1\Gedeeld (mapped to G:)
 	SharePersonal string // e.g. \\filesrvr1\personal\{username} (mapped to U:)
+	IntranetURL   string // Optional intranet link shown on /app
+	AuthAllowlist string // Optional comma-separated extra domains for --auth-server-allowlist
 	TenantID       string // Entra ID Directory (tenant) ID
 	ClientID       string // Entra ID Application (client) ID
 	SSOEHR         bool   // Enable automated EHR SSO login/logout via Java Access Bridge
@@ -117,7 +119,7 @@ var (
 )
 
 func logf(f string, a ...any) {
-	msg := fmt.Sprintf(f, a...)
+	msg := strings.NewReplacer("\r", " ", "\n", " ").Replace(fmt.Sprintf(f, a...))
 	log.Print(msg)
 	logBufMu.Lock()
 	logSeq++
@@ -129,6 +131,12 @@ func logf(f string, a ...any) {
 	if len(logBuf) > maxLogEntries {
 		logBuf = logBuf[len(logBuf)-maxLogEntries:]
 	}
+	logBufMu.Unlock()
+}
+
+func clearLogBuf() {
+	logBufMu.Lock()
+	logBuf = nil
 	logBufMu.Unlock()
 }
 
@@ -389,6 +397,7 @@ func (m *Machine) switchOwner(sub, adUser, ehrUser, pass, sid string) {
 	m.hubSwitch("default")
 	m.activeSince = time.Now()
 	m.setState(stActive)
+	clearLogBuf()
 }
 
 // resetForUserSwitch tears down the active user's session when another (uncached) user taps
@@ -414,6 +423,7 @@ func (m *Machine) resetForUserSwitch(reason string) {
 	m.startApp()
 	m.owner, m.ownerAD, m.ownerEHR, m.ownerPass, m.ownerSID = "", "", "", "", ""
 	m.lockedAt, m.activeSince = time.Time{}, time.Time{}
+	clearLogBuf()
 	m.drainEvents()
 	m.showLogin()
 	m.setState(stReady)
@@ -436,6 +446,7 @@ func (m *Machine) resetBackgroundForUserSwitch(reason string) {
 	m.startApp()
 	m.owner, m.ownerAD, m.ownerEHR, m.ownerPass, m.ownerSID = "", "", "", "", ""
 	m.lockedAt, m.activeSince = time.Time{}, time.Time{}
+	clearLogBuf()
 	m.drainEvents()
 	m.setState(stReady)
 }
@@ -443,6 +454,7 @@ func (m *Machine) resetBackgroundForUserSwitch(reason string) {
 func (m *Machine) lock(reason string) {
 	logf("LOCK (%s)", reason)
 	m.hubSwitch("lock") // hide first, then build the screen
+	m.ownerPass = ""
 	m.lockedAt = time.Now()
 	m.setState(stLocked)
 	m.showLogin()
@@ -476,6 +488,7 @@ func (m *Machine) reset(reason string) {
 	m.startApp()
 	m.owner, m.ownerAD, m.ownerEHR, m.ownerPass, m.ownerSID = "", "", "", "", ""
 	m.lockedAt, m.activeSince = time.Time{}, time.Time{}
+	clearLogBuf()
 	m.drainEvents()
 	m.showLogin()
 	m.setState(stReady)
@@ -500,6 +513,7 @@ func (m *Machine) resetBackground(reason string) {
 	m.startApp()
 	m.owner, m.ownerAD, m.ownerEHR, m.ownerPass, m.ownerSID = "", "", "", "", ""
 	m.lockedAt, m.activeSince = time.Time{}, time.Time{}
+	clearLogBuf()
 	m.drainEvents()
 	m.setState(stReady)
 }
@@ -768,24 +782,36 @@ func (m *Machine) browserArgs(prof, target string, lockScreen bool) []string {
 	if lockScreen {
 		// Use fullscreen kiosk mode on CowLock to cleanly hide title bar, minimize, maximize, and close buttons.
 		sw, sh := m.hub.ScreenSize()
+		hardening := []string{"--disable-gpu", "--disable-dev-tools", "--disable-extensions", "--disable-print-preview"}
 		if m.cfg.Windowed {
-			args = append(args, "--disable-gpu", "--app="+target, "--window-position=0,0", fmt.Sprintf("--window-size=%d,%d", sw, sh))
+			args = append(args, hardening...)
+			args = append(args, "--app="+target, "--window-position=0,0", fmt.Sprintf("--window-size=%d,%d", sw, sh))
 		} else {
-			args = append(args, "--disable-gpu", "--kiosk", target, "--edge-kiosk-type=fullscreen", "--window-position=0,0", fmt.Sprintf("--window-size=%d,%d", sw, sh))
+			args = append(args, hardening...)
+			args = append(args, "--kiosk", target, "--edge-kiosk-type=fullscreen", "--window-position=0,0", fmt.Sprintf("--window-size=%d,%d", sw, sh))
 		}
 	} else {
 		// Work browser on winsta0\Default: allow Kerberos / Integrated Windows Auth
-		// for AD domain + Entra ID Seamless SSO (autologon.microsoftazuread-sso.com).
+		// for configured AD domain, Entra ID Seamless SSO (when configured), and explicit allowlist entries.
 		// Do not configure --auth-negotiate-delegate-allowlist so TGT delegation is never forwarded.
-		allow := "*.azoudenaarde.be,*.microsoftazuread-sso.com,*.login.microsoftonline.com"
+		var allowParts []string
 		if m.cfg.Domain != "" {
-			allow = "*." + m.cfg.Domain + "," + allow
+			allowParts = append(allowParts, "*."+m.cfg.Domain)
 		}
-		args = append(args,
-			"--auth-server-allowlist="+allow,
-			"--new-window",
-			target,
-		)
+		if m.cfg.TenantID != "" && m.cfg.ClientID != "" {
+			allowParts = append(allowParts, "*.microsoftazuread-sso.com", "*.login.microsoftonline.com")
+		}
+		if m.cfg.AuthAllowlist != "" {
+			for _, item := range strings.Split(m.cfg.AuthAllowlist, ",") {
+				if trimmed := strings.TrimSpace(item); trimmed != "" {
+					allowParts = append(allowParts, trimmed)
+				}
+			}
+		}
+		if len(allowParts) > 0 {
+			args = append(args, "--auth-server-allowlist="+strings.Join(allowParts, ","))
+		}
+		args = append(args, "--new-window", target)
 	}
 	return args
 }
@@ -811,9 +837,14 @@ func (m *Machine) ehrLogin(user, pass string) {
 	if !m.cfg.SSOEHR || user == "" || pass == "" {
 		return
 	}
+	pids := m.appJob.PIDs()
+	if strings.TrimSpace(m.cfg.App) != "" && len(pids) == 0 {
+		logf("EHR SSO: skipping login (no tracked EHR app PIDs)")
+		return
+	}
 	cmd := helperCmd{
 		Cmd:          "ehrlogin",
-		PIDs:         m.appJob.PIDs(),
+		PIDs:         pids,
 		Username:     user,
 		Password:     pass,
 		WindowTitle:  m.cfg.EHR.WindowTitle,
@@ -879,7 +910,7 @@ func (m *Machine) startBrowser(desktop, target string, lockScreen bool) (*browse
 	}
 	if _, err := m.spawnBrowser(job, args, desktop, lockScreen); err != nil {
 		job.Kill()
-		os.RemoveAll(prof)
+		_ = safeRemoveChild(m.cfg.ProfileRoot, filepath.Base(prof))
 		return nil, err
 	}
 	return &browser{job: job, profile: prof}, nil

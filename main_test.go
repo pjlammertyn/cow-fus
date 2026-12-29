@@ -76,6 +76,8 @@ func TestLoadTOML(t *testing.T) {
 			`share = 'D:\'`,
 			`share_shared = '\\fs\shared'`,
 			`share_personal = '\\fs\u\{username}'`,
+			`intranet_url = "https://intranet.hospital.lan"`,
+			`auth_allowlist = "sso.hospital.lan"`,
 			`tenant_id = "tid"`,
 			`client_id = "cid"`,
 			`badge_id_mode = "desfire"`,
@@ -124,6 +126,9 @@ func TestLoadTOML(t *testing.T) {
 		if c.EHRADAttribute != "extensionAttribute2" || c.EHR.WindowTitle != "EHR" ||
 			c.EHR.LoginDialog != "Sign In" || c.EHR.LogoutButton != "Logout" || c.EHR.DLLPath != `C:\Java\jab.dll` {
 			t.Fatalf("unexpected EHR config: %+v", c.EHR)
+		}
+		if c.IntranetURL != "https://intranet.hospital.lan" || c.AuthAllowlist != "sso.hospital.lan" {
+			t.Fatalf("unexpected intranet/allowlist: %q %q", c.IntranetURL, c.AuthAllowlist)
 		}
 	})
 
@@ -188,5 +193,27 @@ func TestRotatingFileWriter(t *testing.T) {
 	}
 	if string(cur) != "X" {
 		t.Fatalf("rotated = %q, want %q", cur, "X")
+	}
+}
+
+func TestResolveBadgeMode(t *testing.T) {
+	var svcCfg Config
+	if err := resolveBadgeMode("service", &svcCfg); err == nil {
+		t.Fatal("expected service mode to fail closed when badge_id_mode and desfire_key are empty")
+	}
+
+	explicitUID := Config{BadgeIDMode: "uid"}
+	if err := resolveBadgeMode("service", &explicitUID); err != nil || explicitUID.BadgeIDMode != "uid" {
+		t.Fatalf("explicit uid in service mode failed: err=%v mode=%q", err, explicitUID.BadgeIDMode)
+	}
+
+	withKey := Config{Desfire: DesfireConfig{Key: "00112233445566778899AABBCCDDEEFF"}}
+	if err := resolveBadgeMode("service", &withKey); err != nil || withKey.BadgeIDMode != "desfire" {
+		t.Fatalf("desfire key should select desfire: err=%v mode=%q", err, withKey.BadgeIDMode)
+	}
+
+	var runCfg Config
+	if err := resolveBadgeMode("run", &runCfg); err != nil || runCfg.BadgeIDMode != "uid" {
+		t.Fatalf("run mode should fall back to uid: err=%v mode=%q", err, runCfg.BadgeIDMode)
 	}
 }

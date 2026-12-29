@@ -200,12 +200,26 @@ func (h *hub) Send(c helperCmd, timeout time.Duration) error {
 
 type loginLimiter struct {
 	mu      sync.Mutex
+	domain  string
 	global  []time.Time
 	perUser map[string][]time.Time
 }
 
-func newLoginLimiter() *loginLimiter {
-	return &loginLimiter{perUser: make(map[string][]time.Time)}
+func newLoginLimiter(domain string) *loginLimiter {
+	return &loginLimiter{domain: strings.ToLower(strings.TrimSpace(domain)), perUser: make(map[string][]time.Time)}
+}
+
+func (l *loginLimiter) normalizeKey(user string) string {
+	key := strings.ToLower(strings.TrimSpace(user))
+	if key == "" {
+		return ""
+	}
+	if i := strings.IndexByte(key, '\\'); i >= 0 {
+		key = key[i+1:]
+	} else if i := strings.IndexByte(key, '@'); i >= 0 && l.domain != "" && key[i+1:] == l.domain {
+		key = key[:i]
+	}
+	return strings.TrimSpace(key)
 }
 
 func pruneWindow(ts []time.Time, cutoff time.Time) []time.Time {
@@ -228,7 +242,7 @@ func (l *loginLimiter) allow(user string) bool {
 	if len(l.global) >= 15 {
 		return false
 	}
-	key := strings.ToLower(strings.TrimSpace(user))
+	key := l.normalizeKey(user)
 	if key != "" {
 		u := pruneWindow(l.perUser[key], cutoff)
 		if len(u) == 0 {
@@ -249,14 +263,14 @@ func (l *loginLimiter) recordFailure(user string) {
 	now := time.Now()
 	cutoff := now.Add(-30 * time.Second)
 	l.global = append(pruneWindow(l.global, cutoff), now)
-	key := strings.ToLower(strings.TrimSpace(user))
+	key := l.normalizeKey(user)
 	if key != "" {
 		l.perUser[key] = append(pruneWindow(l.perUser[key], cutoff), now)
 	}
 }
 
 func (l *loginLimiter) resetUser(user string) {
-	key := strings.ToLower(strings.TrimSpace(user))
+	key := l.normalizeKey(user)
 	if key == "" {
 		return
 	}
@@ -409,6 +423,21 @@ func (p *idp) getPendingEnrollBadge() (string, bool) {
 	return p.badgeEnrollUID, true
 }
 
+func (p *idp) confirmPendingEnrollBadge(submittedUID, confirm string) (string, bool) {
+	if confirm != "1" {
+		return "", false
+	}
+	pendUID, ok := p.getPendingEnrollBadge()
+	if !ok || pendUID == "" {
+		return "", false
+	}
+	clean := strings.ToUpper(strings.TrimSpace(submittedUID))
+	if subtle.ConstantTimeCompare([]byte(clean), []byte(pendUID)) != 1 {
+		return "", false
+	}
+	return pendUID, true
+}
+
 func (p *idp) getPendingBadge() (sam, upn, disp string, ok bool) {
 	p.badgeMu.Lock()
 	defer p.badgeMu.Unlock()
@@ -454,7 +483,7 @@ func newIdP(cfg Config, h *hub, ev chan<- event) *idp {
 		hub:        h,
 		events:     ev,
 		csrfSecret: randHex(32),
-		limiter:    newLoginLimiter(),
+		limiter:    newLoginLimiter(cfg.Domain),
 		sess:       map[string]string{},
 		sessAD:     map[string]string{},
 		codes:      map[string]codeEntry{},
@@ -588,6 +617,14 @@ func (p *idp) subFromCookie(r *http.Request) (string, string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.sess[ck.Value], ck.Value
+}
+
+func (p *idp) postEvent(e event) {
+	select {
+	case p.events <- e:
+	default:
+		logf("event queue full, dropped %s", e.kind)
+	}
 }
 
 func (p *idp) helperAuth(w http.ResponseWriter, r *http.Request) bool {
@@ -826,8 +863,8 @@ func (p *idp) Handler() http.Handler {
 			}
 			p.limiter.resetUser(u)
 
-			// Only link a new badge UID if it is still within the active 60-second server enrollment window.
-			if pendUID, ok := p.getPendingEnrollBadge(); ok && pendUID != "" {
+			// Only link a new badge UID when explicitly confirmed by the user and matching the active 60-second window.
+			if pendUID, ok := p.confirmPendingEnrollBadge(r.FormValue("enroll_badge"), r.FormValue("enroll_confirm")); ok {
 				saveEnrolledBadge(pendUID, adUser, entraUPN, adUser, ehrUser)
 			}
 
@@ -904,12 +941,17 @@ func (p *idp) Handler() http.Handler {
 		if strings.Contains(sub, "@") {
 			outlookURL += "?login_hint=" + url.QueryEscape(sub)
 		}
+		intranetURL := strings.TrimSpace(p.cfg.IntranetURL)
+		if !strings.HasPrefix(intranetURL, "https://") && !strings.HasPrefix(intranetURL, "http://") {
+			intranetURL = ""
+		}
 		renderTemplate(w, "app.html", http.StatusOK, appPageData{
-			Sub:        sub,
-			ADDisplay:  adDisplay,
-			OutlookURL: outlookURL,
-			CSRF:       csrf,
-			Debug:      p.cfg.Debug,
+			Sub:         sub,
+			ADDisplay:   adDisplay,
+			OutlookURL:  outlookURL,
+			IntranetURL: intranetURL,
+			CSRF:        csrf,
+			Debug:       p.cfg.Debug,
 		})
 	})
 	mux.HandleFunc("/app/hb", func(w http.ResponseWriter, r *http.Request) {
@@ -941,7 +983,7 @@ func (p *idp) Handler() http.Handler {
 			return
 		}
 		if sub, sid := p.subFromCookie(r); sub != "" && p.validCSRF(r, sid) {
-			p.events <- event{kind: "explorer", sub: sub}
+			p.postEvent(event{kind: "explorer", sub: sub})
 		}
 		http.Redirect(w, r, "/app", http.StatusSeeOther)
 	})
@@ -951,7 +993,7 @@ func (p *idp) Handler() http.Handler {
 			return
 		}
 		if sub, sid := p.subFromCookie(r); sub != "" && p.validCSRF(r, sid) {
-			p.events <- event{kind: "lockbtn", sub: sub}
+			p.postEvent(event{kind: "lockbtn", sub: sub})
 		}
 		http.Redirect(w, r, "/app", http.StatusSeeOther)
 	})
@@ -967,7 +1009,7 @@ func (p *idp) Handler() http.Handler {
 			if adUser != "" {
 				clearShiftCredential(adUser)
 			}
-			p.events <- event{kind: "signout", sub: sub}
+			p.postEvent(event{kind: "signout", sub: sub})
 		}
 		http.Redirect(w, r, "/app", http.StatusSeeOther)
 	})
@@ -1045,7 +1087,7 @@ func (p *idp) Handler() http.Handler {
 		if !p.helperAuth(w, r) {
 			return
 		}
-		p.events <- event{kind: "explorer"}
+		p.postEvent(event{kind: "explorer"})
 	})
 	mux.HandleFunc("/helper/lock", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -1055,7 +1097,7 @@ func (p *idp) Handler() http.Handler {
 		if !p.helperAuth(w, r) {
 			return
 		}
-		p.events <- event{kind: "lockbtn"}
+		p.postEvent(event{kind: "lockbtn"})
 	})
 	return securityHeaders(mux)
 }
@@ -1075,7 +1117,11 @@ func (p *idp) completeLogin(w http.ResponseWriter, sub, adUser, ehrUser, pw, flo
 	p.flowClaim = ""
 	p.flowClaimed = false
 	p.mu.Unlock()
-	p.events <- event{kind: "auth", sub: sub, adUser: adUser, ehrUser: ehrUser, pass: pw, sid: sid, flow: flow}
+	select {
+	case p.events <- event{kind: "auth", sub: sub, adUser: adUser, ehrUser: ehrUser, pass: pw, sid: sid, flow: flow}:
+	case <-time.After(2 * time.Second):
+		logf("event queue full, dropped auth event")
+	}
 	if w != nil {
 		renderTemplate(w, "welcome.html", http.StatusOK, welcomePageData{Sub: sub})
 	}

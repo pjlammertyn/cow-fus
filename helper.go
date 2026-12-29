@@ -760,10 +760,11 @@ var (
 		if pid == 0 || otherKeepSet[pid] {
 			return 1
 		}
-		exe := processExeBaseName(pid)
-		if exe == "" || protectedShellExes[exe] {
+		exePath := processExePath(pid)
+		if exePath == "" || isProtectedShellProcess(exePath) {
 			return 1
 		}
+		exe := strings.ToLower(filepath.Base(exePath))
 		if !otherHasKeepPIDs && otherKeepBase != "" && exe == otherKeepBase {
 			return 1
 		}
@@ -812,7 +813,7 @@ var protectedShellExes = map[string]bool{
 	"applicationframehost.exe":    true,
 }
 
-func processExeBaseName(pid uint32) string {
+func processExePath(pid uint32) string {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		return ""
@@ -823,7 +824,46 @@ func processExeBaseName(pid uint32) string {
 	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil || size == 0 {
 		return ""
 	}
-	return strings.ToLower(filepath.Base(windows.UTF16ToString(buf[:size])))
+	return windows.UTF16ToString(buf[:size])
+}
+
+func isProtectedShellProcess(fullPath string) bool {
+	s := strings.TrimSpace(fullPath)
+	if s == "" || strings.HasPrefix(s, `\\`) || !filepath.IsAbs(s) {
+		return false
+	}
+	for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return r == '\\' || r == '/' }) {
+		if seg == ".." {
+			return false
+		}
+	}
+	clean := strings.ToLower(filepath.Clean(s))
+	base := filepath.Base(clean)
+	if !protectedShellExes[base] {
+		return false
+	}
+	if base == "cow-fus.exe" {
+		if self, err := os.Executable(); err == nil && self != "" {
+			if clean == strings.ToLower(filepath.Clean(self)) {
+				return true
+			}
+		}
+		pf := os.Getenv("ProgramFiles")
+		if pf == "" {
+			pf = `C:\Program Files`
+		}
+		pfDir := strings.ToLower(filepath.Clean(pf)) + `\cow-fus\`
+		return strings.HasPrefix(clean, pfDir)
+	}
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	sysPrefix := strings.ToLower(filepath.Clean(sysRoot))
+	if !strings.HasSuffix(sysPrefix, `\`) {
+		sysPrefix += `\`
+	}
+	return strings.HasPrefix(clean, sysPrefix)
 }
 
 func isProcessAlive(pid uint32) bool {
@@ -931,12 +971,15 @@ func terminateRemainingUserProcesses(keepSet map[uint32]bool, keepBase string, h
 	for {
 		pid := pe.ProcessID
 		if pid > 4 && !keepSet[pid] {
-			exe := strings.ToLower(windows.UTF16ToString(pe.ExeFile[:]))
-			if exe != "" && !protectedShellExes[exe] && (hasKeepPIDs || keepBase == "" || exe != keepBase) {
-				if h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, pid); err == nil {
-					_ = windows.TerminateProcess(h, 1)
-					windows.CloseHandle(h)
-					log.Printf("helper: terminated background user process %s (PID %d)", exe, pid)
+			exePath := processExePath(pid)
+			if exePath != "" && !isProtectedShellProcess(exePath) {
+				exe := strings.ToLower(filepath.Base(exePath))
+				if hasKeepPIDs || keepBase == "" || exe != keepBase {
+					if h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, pid); err == nil {
+						_ = windows.TerminateProcess(h, 1)
+						windows.CloseHandle(h)
+						log.Printf("helper: terminated background user process %s (PID %d)", exe, pid)
+					}
 				}
 			}
 		}
@@ -1116,9 +1159,11 @@ func unmapUserDrivesLocked() {
 
 	// Drop all cached SMB server connections (e.g. \\filesrvr1\IPC$ or previous user's UNC session)
 	// so connecting to the same file server as a 2nd user never hits error 1219 or reuses User 1's session.
-	cmd := exec.Command("net.exe", "use", "*", "/delete", "/y")
+	cmd := exec.Command(system32Exe("net.exe"), "use", "*", "/delete", "/y")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	_ = cmd.Run()
+
+	cleanKioskTempFiles()
 
 	// Clear Explorer's cached network MountPoints2 entries so U: never displays the previous user's folder/label
 	if kMP, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2`, registry.ENUMERATE_SUB_KEYS|registry.SET_VALUE); err == nil {
@@ -1130,6 +1175,20 @@ func unmapUserDrivesLocked() {
 			}
 		}
 		kMP.Close()
+	}
+}
+
+func cleanKioskTempFiles() {
+	if tmp := os.TempDir(); tmp != "" {
+		clean := filepath.Clean(tmp)
+		if filepath.Dir(clean) != clean {
+			_ = wipeChildren(clean)
+		}
+	}
+	if prof := os.Getenv("USERPROFILE"); prof != "" {
+		for _, sub := range []string{"Downloads", "Desktop"} {
+			_ = wipeChildren(filepath.Join(prof, sub))
+		}
 	}
 }
 

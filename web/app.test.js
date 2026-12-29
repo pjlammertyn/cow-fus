@@ -6,6 +6,7 @@ async function mountApp(attrs = {}) {
   el.dataset.sub = attrs.sub ?? 'nurse1@example.org';
   el.dataset.adDisplay = attrs.adDisplay ?? 'EXAMPLE\\nurse1';
   el.dataset.outlookUrl = attrs.outlookUrl ?? 'https://outlook.office.com/mail/?login_hint=nurse1';
+  el.dataset.intranetUrl = attrs.intranetUrl ?? 'https://intranet.example.lan';
   el.dataset.csrf = attrs.csrf ?? 'csrf-tok';
   document.body.appendChild(el);
   await el.updateComplete;
@@ -36,7 +37,7 @@ describe('cow-fus-app', () => {
     expect(el.textContent).toContain('EXAMPLE\\nurse1');
   });
 
-  it('opens Outlook Online and Intranet in new tabs with noopener,noreferrer', async () => {
+  it('opens Outlook Online and configured Intranet, omits Intranet when unset', async () => {
     const el = await mountApp();
     const buttons = el.querySelectorAll('button');
 
@@ -49,10 +50,14 @@ describe('cow-fus-app', () => {
 
     buttons[1].click();
     expect(openMock).toHaveBeenCalledWith(
-      'https://intranet.azoudenaarde.be',
+      'https://intranet.example.lan',
       '_blank',
       'noopener,noreferrer'
     );
+
+    el.remove();
+    const noIntranet = await mountApp({ intranetUrl: '' });
+    expect(noIntranet.textContent).not.toContain('Open Intranet');
   });
 
   it('sends heartbeat every 1000ms and stops on disconnect', async () => {
@@ -74,7 +79,7 @@ describe('cow-fus-app', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('handles beforeunload and pagehide before and after Afmelden', async () => {
+  it('handles beforeunload, pagehide, Vergrendelen (/lock), and Afmelden (/signout)', async () => {
     const el = await mountApp();
 
     const beforeEvt = new Event('beforeunload', { cancelable: true });
@@ -88,8 +93,12 @@ describe('cow-fus-app', () => {
       keepalive: true,
     });
 
+    const buttons = Array.from(el.querySelectorAll('button'));
+    const lockBtn = buttons.find((b) => b.textContent === 'Vergrendelen');
+    const signoutBtn = buttons.find((b) => b.textContent === 'Afmelden');
+
     fetchMock.mockClear();
-    el.querySelectorAll('button')[2].click();
+    lockBtn.click();
     expect(fetchMock).toHaveBeenCalledWith('/lock', {
       method: 'POST',
       headers: { 'X-CSRF-Token': 'csrf-tok' },
@@ -102,5 +111,12 @@ describe('cow-fus-app', () => {
     fetchMock.mockClear();
     window.dispatchEvent(new Event('pagehide'));
     expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockClear();
+    signoutBtn.click();
+    expect(fetchMock).toHaveBeenCalledWith('/signout', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': 'csrf-tok' },
+    });
   });
 });

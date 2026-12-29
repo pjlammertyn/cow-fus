@@ -119,10 +119,13 @@ describe('cow-fus-login', () => {
     expect(el.querySelector('#uInput').value).toBe('');
   });
 
-  it('handles enroll_badge poll and sets #enrollInput value', async () => {
-    fetchMock.mockImplementation(() =>
-      jsonResponse({ status: 'enroll_badge', reader: true, badge: 'AABBCCDD' })
-    );
+  it('handles enroll_badge poll, opt-in checkbox, and cancel link', async () => {
+    fetchMock.mockImplementation((url) => {
+      if (url.startsWith('/badge-clear')) {
+        return Promise.resolve({ ok: true });
+      }
+      return jsonResponse({ status: 'enroll_badge', reader: true, badge: 'AABBCCDD' });
+    });
 
     const el = await mountLogin({ hasReader: 'true' });
     await vi.advanceTimersByTimeAsync(0);
@@ -130,6 +133,24 @@ describe('cow-fus-login', () => {
 
     expect(el.querySelector('#enrollBadgeCard')).not.toBeNull();
     expect(el.querySelector('#enrollInput').value).toBe('AABBCCDD');
+    const confirm = el.querySelector('#enrollConfirmInput');
+    expect(confirm).not.toBeNull();
+    expect(confirm.checked).toBe(false);
+
+    confirm.checked = true;
+    confirm.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(el.enrollConfirm.get()).toBe(true);
+
+    const cancelLink = el.querySelector('#cancelBadge a');
+    expect(cancelLink).not.toBeNull();
+    expect(cancelLink.textContent).toBe('Badge niet koppelen');
+    cancelLink.click();
+    await el.updateComplete;
+
+    expect(fetchMock).toHaveBeenCalledWith('/badge-clear?flow=flow-123', { method: 'POST' });
+    expect(el.querySelector('#enrollBadgeCard')).toBeNull();
+    expect(el.enrollConfirm.get()).toBe(false);
   });
 
   it('handles badge_error poll with server message and fallback', async () => {

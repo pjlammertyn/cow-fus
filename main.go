@@ -143,12 +143,8 @@ func parseConfig(name string, args []string, defProfiles string) (Config, string
 		}
 		c.BadgeIDMode = mode
 	}
-	if c.BadgeIDMode == "" {
-		if strings.TrimSpace(c.Desfire.Key) != "" {
-			c.BadgeIDMode = "desfire"
-		} else {
-			c.BadgeIDMode = "uid"
-		}
+	if err := resolveBadgeMode(name, &c); err != nil {
+		log.Fatalf("config %s: %v", resolved, err)
 	}
 	if c.BadgeIDMode == "desfire" {
 		cleanKey := strings.TrimSpace(strings.ReplaceAll(c.Desfire.Key, "-", ""))
@@ -188,7 +184,26 @@ func parseConfig(name string, args []string, defProfiles string) (Config, string
 	if name == "service" && !mockIDPEnabled && strings.TrimSpace(c.Domain) == "" {
 		log.Fatalf("domain must be configured when running as a production service")
 	}
+	if name == "service" && c.Debug {
+		log.Printf("SECURITY WARNING: debug=true exposes the live debug log panel on the lock screen; disable in production")
+	}
 	return c, resolved
+}
+
+func resolveBadgeMode(cmdName string, c *Config) error {
+	if c.BadgeIDMode != "" {
+		return nil
+	}
+	if strings.TrimSpace(c.Desfire.Key) != "" {
+		c.BadgeIDMode = "desfire"
+		return nil
+	}
+	if cmdName == "service" {
+		return fmt.Errorf(`badge_id_mode must be explicitly set to "desfire" (with desfire_key) or "uid" in service mode`)
+	}
+	log.Printf("SECURITY WARNING: badge_id_mode not set and desfire_key empty; defaulting to unauthenticated 'uid' mode for local %s", cmdName)
+	c.BadgeIDMode = "uid"
+	return nil
 }
 
 func loadTOML(path string, c *Config) error {
@@ -233,6 +248,10 @@ func loadTOML(path string, c *Config) error {
 			c.ShareShared = val
 		case "share_personal":
 			c.SharePersonal = val
+		case "intranet_url":
+			c.IntranetURL = strings.TrimSpace(val)
+		case "auth_allowlist":
+			c.AuthAllowlist = strings.TrimSpace(val)
 		case "tenant_id":
 			if val != "" {
 				c.TenantID = val
@@ -524,12 +543,12 @@ func (a *App) Run(ctx context.Context) {
 		}
 		sam, upn, disp, ehrUser, err := searchADByCandidates(a.cfg.Domain, candidates, a.cfg.EHRADAttribute)
 		if err != nil {
-			logf("smartcard badge (mode=%s, id=%s) not yet enrolled or in AD (%v) - prompting one-time enrollment login", a.cfg.BadgeIDMode, badgeKey, err)
+			logf("smartcard badge (mode=%s, id=%s) not yet enrolled or in AD (%v) - prompting one-time enrollment login", a.cfg.BadgeIDMode, maskBadgeID(badgeKey), err)
 			a.m.idp.setPendingEnrollBadge(badgeKey)
 			a.m.ev <- event{kind: "badge_prompt", adUser: badgeKey}
 			return
 		}
-		logf("smartcard badge (mode=%s, id=%s) matched AD user %s (%s, %s, ehr=%q)", a.cfg.BadgeIDMode, badgeKey, sam, upn, disp, ehrUser)
+		logf("smartcard badge (mode=%s, id=%s) matched AD user %s (%s, %s, ehr=%q)", a.cfg.BadgeIDMode, maskBadgeID(badgeKey), sam, upn, disp, ehrUser)
 
 		// Check if we have active cached shift credentials for this nurse:
 		if cred, ok := getShiftCredential(sam); ok && cred.password != "" {
@@ -611,7 +630,7 @@ func install(args []string) {
 	// and write throwaway browser profiles in C:\ProgramData\cow-fus\profiles (Modify, not Full Control).
 	// Disable inheritance on C:\ProgramData\cow-fus so files inside it (cow-fus.toml, launcher.log, badges.json)
 	// do not inherit Users:RX from C:\ProgramData.
-	if out, err := exec.Command("icacls", programData(), "/inheritance:r",
+	if out, err := exec.Command(system32Exe("icacls.exe"), programData(), "/inheritance:r",
 		"/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:RX").CombinedOutput(); err != nil {
 		log.Fatalf("icacls %s: %v\n%s", programData(), err, out)
 	}
@@ -628,7 +647,7 @@ func install(args []string) {
 			}
 		}
 	}
-	if out, err := exec.Command("icacls", dstCfg, "/inheritance:r",
+	if out, err := exec.Command(system32Exe("icacls.exe"), dstCfg, "/inheritance:r",
 		"/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F").CombinedOutput(); err != nil {
 		log.Fatalf("icacls %s: %v\n%s", dstCfg, err, out)
 	}
@@ -639,7 +658,7 @@ func install(args []string) {
 	} else {
 		log.Printf("NOTE: -kiosk-user not specified; %s restricted to SYSTEM/Administrators only", cfg.ProfileRoot)
 	}
-	out, err := exec.Command("icacls", profICACLS...).CombinedOutput()
+	out, err := exec.Command(system32Exe("icacls.exe"), profICACLS...).CombinedOutput()
 	if err != nil {
 		log.Fatalf("icacls %s: %v\n%s", cfg.ProfileRoot, err, out)
 	}

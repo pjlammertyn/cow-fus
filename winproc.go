@@ -250,6 +250,13 @@ func (s *Spawner) start(job *Job, exe string, args []string, extraEnv []string, 
 	return pi.ProcessId, nil
 }
 
+func system32Exe(name string) string {
+	if sysDir, err := windows.GetSystemDirectory(); err == nil && sysDir != "" {
+		return filepath.Join(sysDir, name)
+	}
+	return filepath.Join(`C:\Windows\System32`, name)
+}
+
 func splitDomainUser(raw, defDomain string) (domain, user string) {
 	if i := strings.IndexByte(raw, '\\'); i >= 0 {
 		return raw[:i], raw[i+1:]

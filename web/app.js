@@ -1,4 +1,4 @@
-import { LitElement } from 'lit';
+import { LitElement, nothing } from 'lit';
 import { SignalWatcher, html } from '@lit-labs/signals';
 
 export class CowFusApp extends SignalWatcher(LitElement) {
@@ -11,6 +11,7 @@ export class CowFusApp extends SignalWatcher(LitElement) {
 		this._sub = '';
 		this._adDisplay = '';
 		this._outlookURL = '';
+		this._intranetURL = '';
 		this._csrf = '';
 		this._closingForAction = false;
 		this._hbTimer = null;
@@ -37,6 +38,7 @@ export class CowFusApp extends SignalWatcher(LitElement) {
 		this._sub = this.dataset.sub || '';
 		this._adDisplay = this.dataset.adDisplay || '';
 		this._outlookURL = this.dataset.outlookUrl || '';
+		this._intranetURL = this.dataset.intranetUrl || '';
 		this._csrf = this.dataset.csrf || '';
 
 		window.addEventListener('beforeunload', this._onBeforeUnload);
@@ -73,8 +75,9 @@ export class CowFusApp extends SignalWatcher(LitElement) {
 				AD Account: <b>${this._adDisplay}</b>
 			</p>
 			<button type="button" class="btn-primary-alt" @click=${() => window.open(this._outlookURL, '_blank', 'noopener,noreferrer')}>Open Outlook Online</button>
-			<button type="button" class="btn-primary-alt" @click=${() => window.open('https://intranet.azoudenaarde.be', '_blank', 'noopener,noreferrer')}>Open Intranet</button>
-			<button type="button" @click=${() => this._doAction('/lock')}>Afmelden</button>
+			${this._intranetURL ? html`<button type="button" class="btn-primary-alt" @click=${() => window.open(this._intranetURL, '_blank', 'noopener,noreferrer')}>Open Intranet</button>` : nothing}
+			<button type="button" @click=${() => this._doAction('/lock')}>Vergrendelen</button>
+			<button type="button" @click=${() => this._doAction('/signout')}>Afmelden</button>
 		`;
 	}
 }

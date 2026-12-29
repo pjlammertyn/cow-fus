@@ -68,6 +68,7 @@ type appPageData struct {
 	Sub            string
 	ADDisplay      string
 	OutlookURL     string
+	IntranetURL    string
 	CSRF           string
 	Debug          bool
 	DebugFlowQuery string

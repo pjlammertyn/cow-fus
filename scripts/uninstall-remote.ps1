@@ -27,13 +27,14 @@ param(
     [switch]$KeepData,
     [switch]$RevertHardening,
     [switch]$SkipReboot,
+    [switch]$UseSSL,
     [string]$KioskUser = "CowKiosk"
 )
 
 $ErrorActionPreference = "Stop"
 
-if ($KioskUser -and $KioskUser -notmatch '^[a-zA-Z0-9._-]+$') {
-    throw "Invalid KioskUser '$KioskUser': only alphanumeric, '.', '_', and '-' characters are allowed."
+if ($KioskUser -and (($KioskUser -in @(".", "..")) -or ($KioskUser -notmatch '^[a-zA-Z0-9._-]+$'))) {
+    throw "Invalid KioskUser '$KioskUser': only alphanumeric, '.', '_', and '-' characters (not '.' or '..') are allowed."
 }
 
 $UninstallBlock = {
@@ -242,6 +243,11 @@ foreach ($Target in $ComputerName) {
         $SessParams = @{ ComputerName = $Target }
         if ($Credential) {
             $SessParams.Credential = $Credential
+        }
+        if ($UseSSL) {
+            $SessParams.UseSSL = $true
+        } else {
+            Write-Warning "[$Target] Connecting without -UseSSL; pass -UseSSL to require WinRM HTTPS."
         }
         $Session = New-PSSession @SessParams
         try {

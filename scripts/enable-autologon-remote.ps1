@@ -97,8 +97,8 @@ if (-not $Domain) {
     $Domain = $DefaultDomain
 }
 
-if ([string]::IsNullOrWhiteSpace($User) -or ($User -notmatch '^[a-zA-Z0-9._-]+$')) {
-    throw "Invalid User '$User': only alphanumeric, '.', '_', and '-' characters are allowed."
+if ([string]::IsNullOrWhiteSpace($User) -or ($User -in @(".", "..")) -or ($User -notmatch '^[a-zA-Z0-9._-]+$')) {
+    throw "Invalid User '$User': only alphanumeric, '.', '_', and '-' characters (not '.' or '..') are allowed."
 }
 if ($Domain -and ($Domain -ne ".") -and ($Domain -notmatch '^[a-zA-Z0-9._-]+$')) {
     throw "Invalid Domain '$Domain': only alphanumeric, '.', '_', and '-' characters (or '.') are allowed."

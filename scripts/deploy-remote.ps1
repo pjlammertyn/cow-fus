@@ -13,16 +13,12 @@
     7. Configures folder permissions and installs/starts the cow-fus service.
 
 .EXAMPLE
-    # Deploy using AD user AZO\kioskuser (will prompt securely for password)
-    .\scripts\deploy-remote.ps1 -ComputerName "CWICT1" -Credential (Get-Credential) -KioskUser "AZO\cow-user" -SkipReboot
+    # Deploy using AD user AZO\kioskuser (prompts securely for password)
+    .\scripts\deploy-remote.ps1 -ComputerName "CWICT1" -Credential (Get-Credential) -KioskUser "AZO\cow-user" -UseSSL -SkipReboot
 
 .EXAMPLE
-    # Deploy specifying username, domain, and password
-    .\scripts\deploy-remote.ps1 -ComputerName "CWICT1" -Credential (Get-Credential) -KioskUser "cow-user" -KioskDomain "azo.lan" -KioskPassword "MySecretPass!"
-
-.EXAMPLE
-    # Deploy passing a PSCredential object for the kiosk user
-    .\scripts\deploy-remote.ps1 -ComputerName "CWICT1" -Credential (Get-Credential) -KioskCredential (Get-Credential)
+    # Deploy passing a PSCredential object for the kiosk user over WinRM HTTPS
+    .\scripts\deploy-remote.ps1 -ComputerName "CWICT1" -Credential (Get-Credential) -KioskCredential (Get-Credential) -UseSSL
 #>
 [CmdletBinding()]
 param(
@@ -39,9 +35,9 @@ param(
 
     [string]$KioskUser,
     [string]$KioskDomain,
-    [string]$KioskPassword,
+    [System.Security.SecureString]$KioskPassword,
     [System.Management.Automation.PSCredential]$KioskCredential,
-    [string]$DesfireKey,
+    [System.Security.SecureString]$DesfireKey,
     [switch]$UseSSL
 )
 
@@ -84,22 +80,28 @@ if (-not $Windowed) {
 }
 
 # If badge_id_mode = "desfire" and desfire_key is empty in TOML, prompt securely at deploy time
+# and keep the key in a SecureString (never converted to a plaintext string outside remote DPAPI).
 if (($TomlContent -match '(?mi)^\s*badge_id_mode\s*=\s*["'']desfire["'']') -and
     ($TomlContent -match '(?m)^\s*desfire_key\s*=\s*["'']\s*["'']')) {
     if (-not $DesfireKey) {
-        $secDesfire = Read-Host "Enter 32-hex-char DESFire EV1 AES key (will be DPAPI-encrypted on target)" -AsSecureString
-        $dfBSTR = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secDesfire)
-        try {
-            $DesfireKey = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($dfBSTR)
-        } finally {
-            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($dfBSTR)
+        $DesfireKey = Read-Host "Enter 32-hex-char DESFire EV1 AES key (will be DPAPI-encrypted on target)" -AsSecureString
+    }
+    $dfPtr = [System.Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($DesfireKey)
+    try {
+        $tmpKey = [System.Runtime.InteropServices.Marshal]::PtrToStringUni($dfPtr)
+        $cleanDesfire = ($tmpKey -replace '[\s-]', '')
+        if ($cleanDesfire -notmatch '^[0-9a-fA-F]{32}$') {
+            throw "Invalid DESFire key: expected 32 hexadecimal characters (16-byte AES key)."
         }
+        if ($cleanDesfire -ne $tmpKey) {
+            $DesfireKey = New-Object System.Security.SecureString
+            foreach ($ch in $cleanDesfire.ToCharArray()) { $DesfireKey.AppendChar($ch) }
+            $DesfireKey.MakeReadOnly()
+        }
+    } finally {
+        [System.Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($dfPtr)
+        Remove-Variable -Name tmpKey, cleanDesfire -ErrorAction SilentlyContinue
     }
-    $cleanDesfire = ($DesfireKey -replace '[\s-]', '')
-    if ($cleanDesfire -notmatch '^[0-9a-fA-F]{32}$') {
-        throw "Invalid DESFire key: expected 32 hexadecimal characters (16-byte AES key)."
-    }
-    $DesfireKey = $cleanDesfire
 }
 
 # --- 2. Resolve Active Directory Kiosk Credentials ---
@@ -109,10 +111,8 @@ if ($TomlContent -match '(?m)^\s*domain\s*=\s*["'']([^"'']+)["'']') {
 }
 
 if ($KioskCredential) {
-    $netCred = $KioskCredential.GetNetworkCredential()
-    $KioskUser = $netCred.UserName
-    if ($netCred.Domain) { $KioskDomain = $netCred.Domain }
-    $KioskPassword = $netCred.Password
+    $KioskUser = $KioskCredential.UserName
+    $KioskPassword = $KioskCredential.Password
 }
 
 if ($KioskUser) {
@@ -140,19 +140,22 @@ if (-not $KioskDomain) {
     $KioskDomain = $DefaultDomain
 }
 
-if ($KioskUser -notmatch '^[a-zA-Z0-9._-]+$') {
-    throw "Invalid KioskUser '$KioskUser': only alphanumeric, '.', '_', and '-' characters are allowed."
+if ([string]::IsNullOrWhiteSpace($KioskUser) -or ($KioskUser -in @(".", "..")) -or ($KioskUser -notmatch '^[a-zA-Z0-9._-]+$')) {
+    throw "Invalid KioskUser '$KioskUser': only alphanumeric, '.', '_', and '-' characters (not '.' or '..') are allowed."
 }
-if ($KioskDomain -and $KioskDomain -notmatch '^[a-zA-Z0-9._-]+$') {
-    throw "Invalid KioskDomain '$KioskDomain': only alphanumeric, '.', '_', and '-' characters are allowed."
+if ($KioskDomain -and (($KioskDomain -in @(".", "..")) -or ($KioskDomain -notmatch '^[a-zA-Z0-9._-]+$'))) {
+    throw "Invalid KioskDomain '$KioskDomain': only alphanumeric, '.', '_', and '-' characters (not '.' or '..') are allowed."
 }
 
 if (-not $KioskPassword) {
     $promptUser = if ($KioskDomain) { "$KioskDomain\$KioskUser" } else { $KioskUser }
-    $passPrompt = Read-Host "Enter password for AD user '$promptUser'" -AsSecureString
-    $BSTR = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($passPrompt)
-    $KioskPassword = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($BSTR)
-    [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($BSTR)
+    $KioskPassword = Read-Host "Enter password for AD user '$promptUser'" -AsSecureString
+}
+$RemoteKioskCred = New-Object System.Management.Automation.PSCredential("$KioskDomain\$KioskUser", $KioskPassword)
+$RemoteDesfireCred = if ($DesfireKey) {
+    New-Object System.Management.Automation.PSCredential("desfire", $DesfireKey)
+} else {
+    $null
 }
 
 # --- 3. Deploy to Each Remote Computer ---
@@ -165,6 +168,8 @@ foreach ($Target in $ComputerName) {
     }
     if ($UseSSL) {
         $SessParams.UseSSL = $true
+    } else {
+        Write-Warning "[$Target] Connecting without -UseSSL; pass -UseSSL to require WinRM HTTPS."
     }
 
     $Session = New-PSSession @SessParams
@@ -212,8 +217,8 @@ foreach ($Target in $ComputerName) {
         }
 
         Write-Host "[$Target] Copying cow-fus.toml (encrypting desfire_key with DPAPI and restricting ACLs)..."
-        Invoke-Command -Session $Session -ArgumentList $TomlContent, $DesfireKey -ScriptBlock {
-            param($Toml, $InjectedDesfireKey)
+        Invoke-Command -Session $Session -ArgumentList $TomlContent, $RemoteDesfireCred -ScriptBlock {
+            param($Toml, [System.Management.Automation.PSCredential]$InjectedDesfireCred)
             $ErrorActionPreference = "Stop"
             $DataDir = "C:\ProgramData\cow-fus"
             $CfgDest = "$DataDir\cow-fus.toml"
@@ -226,23 +231,30 @@ foreach ($Target in $ComputerName) {
                 param($m)
                 $prefix = $m.Groups[1].Value
                 $val    = $m.Groups[3].Value.Trim()
-                if ([string]::IsNullOrWhiteSpace($val) -and -not [string]::IsNullOrWhiteSpace($InjectedDesfireKey)) {
-                    $val = $InjectedDesfireKey.Trim()
+                $ptr    = [IntPtr]::Zero
+                $plainBytes = $null
+                try {
+                    if ([string]::IsNullOrWhiteSpace($val) -and $InjectedDesfireCred -and $InjectedDesfireCred.Password) {
+                        $ptr = [System.Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($InjectedDesfireCred.Password)
+                        $val = [System.Runtime.InteropServices.Marshal]::PtrToStringUni($ptr).Trim()
+                    }
+                    if ([string]::IsNullOrWhiteSpace($val) -or $val.StartsWith("dpapi:")) {
+                        return $m.Value
+                    }
+                    Add-Type -AssemblyName System.Security
+                    $entropy    = [System.Text.Encoding]::UTF8.GetBytes("cow-fus-desfire-v1")
+                    $plainBytes = [System.Text.Encoding]::UTF8.GetBytes($val)
+                    $encBytes   = [System.Security.Cryptography.ProtectedData]::Protect(
+                        $plainBytes,
+                        $entropy,
+                        [System.Security.Cryptography.DataProtectionScope]::LocalMachine
+                    )
+                    $b64 = [Convert]::ToBase64String($encBytes)
+                    return "${prefix}`"dpapi:$b64`""
+                } finally {
+                    if ($plainBytes) { [Array]::Clear($plainBytes, 0, $plainBytes.Length) }
+                    if ($ptr -ne [IntPtr]::Zero) { [System.Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($ptr) }
                 }
-                if ([string]::IsNullOrWhiteSpace($val) -or $val.StartsWith("dpapi:")) {
-                    return $m.Value
-                }
-                Add-Type -AssemblyName System.Security
-                $entropy    = [System.Text.Encoding]::UTF8.GetBytes("cow-fus-desfire-v1")
-                $plainBytes = [System.Text.Encoding]::UTF8.GetBytes($val)
-                $encBytes   = [System.Security.Cryptography.ProtectedData]::Protect(
-                    $plainBytes,
-                    $entropy,
-                    [System.Security.Cryptography.DataProtectionScope]::LocalMachine
-                )
-                [Array]::Clear($plainBytes, 0, $plainBytes.Length)
-                $b64 = [Convert]::ToBase64String($encBytes)
-                return "${prefix}`"dpapi:$b64`""
             })
 
             [System.IO.File]::WriteAllText($CfgDest, $Toml, (New-Object System.Text.UTF8Encoding($false)))
@@ -250,11 +262,11 @@ foreach ($Target in $ComputerName) {
         }
 
         # 3. Configure automatic sign-in (LSA DefaultPassword + Winlogon) for existing AD user
-        Invoke-Command -Session $Session -ArgumentList $KioskDomain, $KioskUser, $KioskPassword -ScriptBlock {
+        Invoke-Command -Session $Session -ArgumentList $KioskDomain, $KioskUser, $RemoteKioskCred -ScriptBlock {
             param(
                 [string]$domainName,
                 [string]$user,
-                [string]$pass
+                [System.Management.Automation.PSCredential]$cred
             )
             $ErrorActionPreference = "Stop"
 
@@ -267,14 +279,15 @@ foreach ($Target in $ComputerName) {
 
             Write-Host "[$env:COMPUTERNAME] Configuring automatic sign-in (LSA DefaultPassword + Winlogon) for $domainName\$user..."
 
-            # Write the DefaultPassword LSA secret directly via advapi32.dll (the exact API Autologon uses),
-            # avoiding GUI MessageBox hangs in non-interactive WinRM (Session 0) sessions.
-            if (-not ("Win32LsaAutologon" -as [type])) {
+            # Write the DefaultPassword LSA secret directly via advapi32.dll from SecureString
+            # without keeping a plaintext password string in managed memory.
+            if (-not ("Win32LsaAutologonSecure" -as [type])) {
                 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+using System.Security;
 
-public static class Win32LsaAutologon {
+public static class Win32LsaAutologonSecure {
     [StructLayout(LayoutKind.Sequential)]
     private struct LSA_UNICODE_STRING {
         public ushort Length;
@@ -308,7 +321,14 @@ public static class Win32LsaAutologon {
     [DllImport("advapi32.dll")]
     private static extern uint LsaClose(IntPtr ObjectHandle);
 
-    public static void SetDefaultPassword(string password) {
+    public static void SetDefaultPassword(SecureString password) {
+        if (password == null || password.Length <= 0) {
+            throw new ArgumentException("Password must not be null or empty.");
+        }
+        if (password.Length > 32766) {
+            throw new ArgumentException("Password exceeds maximum LSA length.");
+        }
+
         LSA_OBJECT_ATTRIBUTES attrs = new LSA_OBJECT_ATTRIBUTES();
         attrs.Length = Marshal.SizeOf(typeof(LSA_OBJECT_ATTRIBUTES));
         IntPtr hPolicy = IntPtr.Zero;
@@ -316,38 +336,45 @@ public static class Win32LsaAutologon {
         if (status != 0) {
             throw new Exception("LsaOpenPolicy failed: 0x" + status.ToString("X8"));
         }
+
         try {
             string keyStr = "DefaultPassword";
             LSA_UNICODE_STRING key = new LSA_UNICODE_STRING();
-            key.Buffer = Marshal.StringToHGlobalUni(keyStr);
-            key.Length = (ushort)(keyStr.Length * 2);
-            key.MaximumLength = (ushort)((keyStr.Length + 1) * 2);
-
             LSA_UNICODE_STRING val = new LSA_UNICODE_STRING();
-            val.Buffer = Marshal.StringToHGlobalUni(password);
-            val.Length = (ushort)(password.Length * 2);
-            val.MaximumLength = (ushort)((password.Length + 1) * 2);
+            key.Buffer = IntPtr.Zero;
+            val.Buffer = IntPtr.Zero;
 
             try {
+                key.Buffer = Marshal.StringToHGlobalUni(keyStr);
+                key.Length = (ushort)(keyStr.Length * 2);
+                key.MaximumLength = (ushort)((keyStr.Length + 1) * 2);
+
+                val.Buffer = Marshal.SecureStringToGlobalAllocUnicode(password);
+                val.Length = (ushort)(password.Length * 2);
+                val.MaximumLength = (ushort)((password.Length + 1) * 2);
+
                 uint st = LsaStorePrivateData(hPolicy, ref key, ref val);
                 if (st != 0) {
                     throw new Exception("LsaStorePrivateData failed: 0x" + st.ToString("X8"));
                 }
             } finally {
-                if (val.Buffer != IntPtr.Zero && val.MaximumLength > 0) {
-                    Marshal.Copy(new byte[val.MaximumLength], 0, val.Buffer, val.MaximumLength);
+                if (val.Buffer != IntPtr.Zero) {
+                    Marshal.ZeroFreeGlobalAllocUnicode(val.Buffer);
                 }
-                Marshal.FreeHGlobal(key.Buffer);
-                Marshal.FreeHGlobal(val.Buffer);
+                if (key.Buffer != IntPtr.Zero) {
+                    Marshal.FreeHGlobal(key.Buffer);
+                }
             }
         } finally {
-            LsaClose(hPolicy);
+            if (hPolicy != IntPtr.Zero) {
+                LsaClose(hPolicy);
+            }
         }
     }
 }
 "@
             }
-            [Win32LsaAutologon]::SetDefaultPassword($pass)
+            [Win32LsaAutologonSecure]::SetDefaultPassword($cred.Password)
 
             # Ensure Winlogon registry keys are set for automatic logon
             $Winlogon = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"

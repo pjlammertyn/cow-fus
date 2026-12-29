@@ -427,6 +427,11 @@ func (c *Client) discoverDLL(hDesk uintptr, allowedPIDs []uint32) (string, error
 		if !filepath.IsAbs(c.dllPath) || strings.HasPrefix(c.dllPath, `\\`) {
 			return "", fmt.Errorf("ehr_jab_dll must be a local absolute path, got %q", c.dllPath)
 		}
+		for _, seg := range strings.FieldsFunc(c.dllPath, func(r rune) bool { return r == '\\' || r == '/' }) {
+			if seg == ".." {
+				return "", fmt.Errorf("ehr_jab_dll must not contain traversal segments, got %q", c.dllPath)
+			}
+		}
 		clean := filepath.Clean(c.dllPath)
 		if _, err := os.Stat(clean); err != nil {
 			return "", fmt.Errorf("ehr_jab_dll %q not found: %w", clean, err)

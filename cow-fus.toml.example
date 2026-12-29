@@ -20,6 +20,12 @@ share = '::{20D04FE0-3AEA-1069-A2D8-08002B30309D}'
 share_shared   = '\\filesrvr.example.lan\Shared'
 share_personal = '\\filesrvr.example.lan\personal\{username}'
 
+# Optional intranet link shown on /app (must start with https:// or http://)
+intranet_url = ""
+
+# Optional comma-separated extra domains for Edge --auth-server-allowlist
+auth_allowlist = ""
+
 # Microsoft Entra ID OIDC settings (leave empty to use the built-in mock IdP)
 tenant_id = "00000000-0000-0000-0000-000000000000"
 client_id = "00000000-0000-0000-0000-000000000000"

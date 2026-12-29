@@ -3,7 +3,9 @@
 package main
 
 import (
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -91,5 +93,12 @@ func TestLDAPEscape(t *testing.T) {
 				t.Fatalf("ldapEscape(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSystem32Exe(t *testing.T) {
+	got := system32Exe("net.exe")
+	if !strings.HasSuffix(strings.ToLower(got), strings.ToLower(filepath.Join("System32", "net.exe"))) {
+		t.Fatalf("system32Exe(net.exe) = %q", got)
 	}
 }

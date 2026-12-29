@@ -17,6 +17,7 @@ export class CowFusLogin extends SignalWatcher(LitElement) {
 		this.badgeSam = signal('');
 		this.badgeDisplayName = signal('');
 		this.enrollUID = signal('');
+		this.enrollConfirm = signal(false);
 		this.badgeError = signal('');
 		this.indicator = signal(''); // '' | 'ok' | 'fail'
 		this.isLoggingIn = signal(false);
@@ -120,6 +121,7 @@ export class CowFusLogin extends SignalWatcher(LitElement) {
 		this.badgeSam.set(sam);
 		this.badgeDisplayName.set(displayName);
 		this.enrollUID.set('');
+		this.enrollConfirm.set(false);
 		this.badgeError.set('');
 		this.username.set(sam);
 		this.password.set('');
@@ -129,6 +131,7 @@ export class CowFusLogin extends SignalWatcher(LitElement) {
 	_showEnrollBadge(uid) {
 		this.badgeMode.set('enroll');
 		this.enrollUID.set(uid);
+		this.enrollConfirm.set(false);
 		this.badgeSam.set('');
 		this.badgeDisplayName.set('');
 		this.badgeError.set('');
@@ -143,6 +146,7 @@ export class CowFusLogin extends SignalWatcher(LitElement) {
 		this.badgeSam.set('');
 		this.badgeDisplayName.set('');
 		this.enrollUID.set('');
+		this.enrollConfirm.set(false);
 		this.username.set('');
 		this.password.set('');
 		fetch('/badge-clear?flow=' + encodeURIComponent(this._flow), { method: 'POST' });
@@ -263,6 +267,17 @@ export class CowFusLogin extends SignalWatcher(LitElement) {
 					<div id="enrollBadgeCard" class="badge-card badge-card-enroll" style="display:block">
 						<div class="badge-card-title-warn">💳 Nieuwe badge gedetecteerd</div>
 						<div class="badge-card-body">Meld éénmalig aan met uw gebruikersnaam en wachtwoord om deze badge automatisch aan uw account te koppelen:</div>
+						<label class="enroll-confirm">
+							<input
+								id="enrollConfirmInput"
+								type="checkbox"
+								name="enroll_confirm"
+								value="1"
+								.checked=${this.enrollConfirm.get()}
+								@change=${(e) => this.enrollConfirm.set(e.target.checked)}
+							>
+							Koppel deze badge aan mijn account
+						</label>
 					</div>
 				` : nothing}
 
@@ -301,9 +316,9 @@ export class CowFusLogin extends SignalWatcher(LitElement) {
 					<button id="subBtn">Log in</button>
 				</form>
 
-				${mode === 'user' ? html`
+				${mode === 'user' || mode === 'enroll' ? html`
 					<div id="cancelBadge" class="cancel-badge" style="display:block">
-						<a href="#" @click=${this._resetBadgeMode}>Ander account gebruiken</a>
+						<a href="#" @click=${this._resetBadgeMode}>${mode === 'enroll' ? 'Badge niet koppelen' : 'Ander account gebruiken'}</a>
 					</div>
 				` : nothing}
 			</div>

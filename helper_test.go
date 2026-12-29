@@ -15,3 +15,29 @@ func TestElapsedTickMsWraparound(t *testing.T) {
 		t.Fatalf("elapsedTickMs(5000, 1200) = %d, want 3800", got)
 	}
 }
+
+func TestIsProtectedShellProcess(t *testing.T) {
+	t.Setenv("SystemRoot", `C:\Windows`)
+	t.Setenv("ProgramFiles", `C:\Program Files`)
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"System32 conhost", `C:\Windows\System32\conhost.exe`, true},
+		{"Windows explorer", `C:\Windows\explorer.exe`, true},
+		{"ProgramFiles cow-fus", `C:\Program Files\cow-fus\cow-fus.exe`, true},
+		{"Spoofed user conhost", `C:\Users\kiosk\Downloads\conhost.exe`, false},
+		{"Spoofed temp cow-fus", `C:\Users\kiosk\AppData\Local\Temp\cow-fus.exe`, false},
+		{"Relative", `conhost.exe`, false},
+		{"UNC", `\\evil\share\conhost.exe`, false},
+		{"Traversal", `C:\Windows\..\Users\kiosk\conhost.exe`, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isProtectedShellProcess(tc.path); got != tc.want {
+				t.Fatalf("isProtectedShellProcess(%q) = %v, want %v", tc.path, got, tc.want)
+			}
+		})
+	}
+}

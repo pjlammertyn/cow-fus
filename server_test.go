@@ -649,22 +649,24 @@ func TestHelperEndpointsAuthAndRoundtrip(t *testing.T) {
 }
 
 func TestLoginLimiterWindowAndReset(t *testing.T) {
-	l := newLoginLimiter()
+	l := newLoginLimiter("azo.lan")
 	for i := 0; i < 5; i++ {
 		if !l.allow("Nurse1") {
 			t.Fatalf("attempt %d should be allowed", i+1)
 		}
 		l.recordFailure("nurse1")
 	}
-	if l.allow("NURSE1") {
-		t.Fatal("6th attempt for same user (case-insensitive) should be blocked")
+	for _, alias := range []string{"NURSE1", `azo\nurse1`, "nurse1@azo.lan"} {
+		if l.allow(alias) {
+			t.Fatalf("6th attempt for alias %q should be blocked", alias)
+		}
 	}
-	l.resetUser("nurse1")
+	l.resetUser(`AZO\Nurse1`)
 	if !l.allow("nurse1") {
 		t.Fatal("resetUser should clear per-user counter")
 	}
 
-	l2 := newLoginLimiter()
+	l2 := newLoginLimiter("azo.lan")
 	for i := 0; i < 15; i++ {
 		u := fmt.Sprintf("user%d", i)
 		if !l2.allow(u) {
@@ -674,5 +676,42 @@ func TestLoginLimiterWindowAndReset(t *testing.T) {
 	}
 	if l2.allow("brandnew") {
 		t.Fatal("global 16th failure window should block new users")
+	}
+}
+
+func TestConfirmPendingEnrollBadge(t *testing.T) {
+	ev := make(chan event, 4)
+	p := newIdP(Config{Addr: "127.0.0.1:8765"}, newHub(), ev)
+
+	// No pending badge
+	if _, ok := p.confirmPendingEnrollBadge("AABB", "1"); ok {
+		t.Fatal("expected false when no badge is pending")
+	}
+
+	p.setPendingEnrollBadge("aabbccdd")
+	if _, ok := p.confirmPendingEnrollBadge("AABBCCDD", ""); ok {
+		t.Fatal("expected false when confirm checkbox is unset")
+	}
+	if _, ok := p.confirmPendingEnrollBadge("DEADBEEF", "1"); ok {
+		t.Fatal("expected false when submitted UID mismatches pending UID")
+	}
+	got, ok := p.confirmPendingEnrollBadge("aabbccdd", "1")
+	if !ok || got != "AABBCCDD" {
+		t.Fatalf("expected confirmed AABBCCDD, got ok=%v uid=%q", ok, got)
+	}
+}
+
+func TestAppIntranetURLSchemeFilter(t *testing.T) {
+	ev := make(chan event, 4)
+	p := newIdP(Config{Addr: "127.0.0.1:8765", IntranetURL: "javascript:alert(1)"}, newHub(), ev)
+	p.mu.Lock()
+	p.sess["s1"] = "nurse1@example.org"
+	p.mu.Unlock()
+	req := httptest.NewRequest(http.MethodGet, "/app", nil)
+	req.AddCookie(&http.Cookie{Name: "sid", Value: "s1"})
+	rec := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rec, req)
+	if strings.Contains(rec.Body.String(), "javascript:alert") {
+		t.Fatalf("unsafe intranet URL leaked into /app: %s", rec.Body.String())
 	}
 }

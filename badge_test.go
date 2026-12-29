@@ -360,3 +360,38 @@ func TestSaveAndLookupEnrolledBadge(t *testing.T) {
 		t.Fatalf("new UID2 lookup failed: ok=%v sam=%q disp=%q", ok, sam, disp)
 	}
 }
+
+func TestMaskBadgeID(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"123", "***"},
+		{"1234", "***"},
+		{"AABBCCDD", "***CCDD"},
+	}
+	for _, tc := range tests {
+		if got := maskBadgeID(tc.in); got != tc.want {
+			t.Fatalf("maskBadgeID(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestAESCBCLengthGuards(t *testing.T) {
+	key := make([]byte, 16)
+	iv := make([]byte, 16)
+	block := make([]byte, 16)
+	if _, err := aesCBCEncrypt(key, make([]byte, 8), block); err == nil {
+		t.Fatal("expected encrypt error on short IV")
+	}
+	if _, err := aesCBCEncrypt(key, iv, make([]byte, 10)); err == nil {
+		t.Fatal("expected encrypt error on non-block plaintext")
+	}
+	if _, err := aesCBCDecrypt(key, make([]byte, 8), block); err == nil {
+		t.Fatal("expected decrypt error on short IV")
+	}
+	if _, err := aesCBCDecrypt(key, iv, nil); err == nil {
+		t.Fatal("expected decrypt error on empty ciphertext")
+	}
+}
