@@ -115,3 +115,17 @@ func TestSystem32Exe(t *testing.T) {
 		t.Fatalf("system32Exe(net.exe) = %q", got)
 	}
 }
+
+func TestProtectedProcessSDDLValid(t *testing.T) {
+	sd, err := windows.SecurityDescriptorFromString(protectedProcessSDDL)
+	if err != nil {
+		t.Fatalf("SecurityDescriptorFromString(%q): %v", protectedProcessSDDL, err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatalf("sd.DACL(): %v", err)
+	}
+	if dacl == nil {
+		t.Fatal("expected non-nil protected DACL")
+	}
+}

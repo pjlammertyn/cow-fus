@@ -164,12 +164,54 @@ func buildEnvBlock(base *uint16, extra []string) ([]uint16, error) {
 	return out, nil
 }
 
+const protectedProcessSDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)"
+
+type tokenDefaultDacl struct {
+	DefaultDacl *windows.ACL
+}
+
+// duplicateTokenWithProtectedDefaultDACL clones src into a primary token whose
+// TokenDefaultDacl restricts newly created kernel objects (including secondary
+// Go runtime threads) to SYSTEM, Administrators, and OWNER RIGHTS READ_CONTROL.
+func duplicateTokenWithProtectedDefaultDACL(src windows.Token) (windows.Token, error) {
+	const desired = windows.TOKEN_ASSIGN_PRIMARY |
+		windows.TOKEN_DUPLICATE |
+		windows.TOKEN_QUERY |
+		windows.TOKEN_ADJUST_DEFAULT |
+		windows.TOKEN_ADJUST_SESSIONID
+	var dup windows.Token
+	if err := windows.DuplicateTokenEx(src, desired, nil, windows.SecurityIdentification, windows.TokenPrimary, &dup); err != nil {
+		return 0, fmt.Errorf("DuplicateTokenEx: %w", err)
+	}
+	sd, err := windows.SecurityDescriptorFromString(protectedProcessSDDL)
+	if err != nil {
+		dup.Close()
+		return 0, fmt.Errorf("SecurityDescriptorFromString: %w", err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		dup.Close()
+		if err == nil {
+			err = errors.New("empty DACL")
+		}
+		return 0, fmt.Errorf("sd.DACL: %w", err)
+	}
+	tdd := tokenDefaultDacl{DefaultDacl: dacl}
+	err = windows.SetTokenInformation(dup, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&tdd)), uint32(unsafe.Sizeof(tdd)))
+	runtime.KeepAlive(sd)
+	if err != nil {
+		dup.Close()
+		return 0, fmt.Errorf("SetTokenInformation(TokenDefaultDacl): %w", err)
+	}
+	return dup, nil
+}
+
 // protectProcessDACL locks the process and thread kernel objects with a Protected DACL
 // granting GENERIC_ALL only to SYSTEM (SY) and Administrators (BA), restricting
 // OWNER RIGHTS (OW) to READ_CONTROL, and assigning ownership to SYSTEM when permitted
 // so the console kiosk user cannot restore WRITE_DAC or read the helper IPC token.
 func protectProcessDACL(handles ...windows.Handle) {
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)")
+	sd, err := windows.SecurityDescriptorFromString(protectedProcessSDDL)
 	if err != nil {
 		return
 	}
@@ -241,7 +283,17 @@ func (s *Spawner) start(job *Job, exe string, args []string, extraEnv []string, 
 			envPtr = &envBlock[0]
 			defer clear(envBlock)
 		}
-		err = windows.CreateProcessAsUser(s.token, nil, cl, nil, nil, false, flags, envPtr, curDir, &si, &pi)
+		tok := s.token
+		if protectDACL {
+			dupTok, err := duplicateTokenWithProtectedDefaultDACL(s.token)
+			if err != nil {
+				logf("warning: failed to restrict helper TokenDefaultDacl: %v", err)
+			} else {
+				defer dupTok.Close()
+				tok = dupTok
+			}
+		}
+		err = windows.CreateProcessAsUser(tok, nil, cl, nil, nil, false, flags, envPtr, curDir, &si, &pi)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("create %s: %w", exe, err)

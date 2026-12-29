@@ -26,7 +26,14 @@
         <FilePathCondition Path="%WINDIR%\Temp\*" />
         <FilePathCondition Path="%WINDIR%\tracing\*" />
         <FilePathCondition Path="%WINDIR%\System32\Tasks\*" />
+        <FilePathCondition Path="%WINDIR%\SysWOW64\Tasks\*" />
+        <FilePathCondition Path="%WINDIR%\System32\Microsoft\Crypto\RSA\MachineKeys\*" />
+        <FilePathCondition Path="%WINDIR%\System32\spool\PRINTERS\*" />
+        <FilePathCondition Path="%WINDIR%\System32\spool\SERVERS\*" />
         <FilePathCondition Path="%WINDIR%\System32\spool\drivers\color\*" />
+        <FilePathCondition Path="%WINDIR%\System32\catroot2\*" />
+        <FilePathCondition Path="%WINDIR%\System32\com\dmp\*" />
+        <FilePathCondition Path="%WINDIR%\System32\FxsTmp\*" />
         <FilePathCondition Path="%WINDIR%\Registration\CRMLog\*" />
       </Exceptions>
     </FilePathRule>
@@ -51,7 +58,14 @@
         <FilePathCondition Path="%WINDIR%\Temp\*" />
         <FilePathCondition Path="%WINDIR%\tracing\*" />
         <FilePathCondition Path="%WINDIR%\System32\Tasks\*" />
+        <FilePathCondition Path="%WINDIR%\SysWOW64\Tasks\*" />
+        <FilePathCondition Path="%WINDIR%\System32\Microsoft\Crypto\RSA\MachineKeys\*" />
+        <FilePathCondition Path="%WINDIR%\System32\spool\PRINTERS\*" />
+        <FilePathCondition Path="%WINDIR%\System32\spool\SERVERS\*" />
         <FilePathCondition Path="%WINDIR%\System32\spool\drivers\color\*" />
+        <FilePathCondition Path="%WINDIR%\System32\catroot2\*" />
+        <FilePathCondition Path="%WINDIR%\System32\com\dmp\*" />
+        <FilePathCondition Path="%WINDIR%\System32\FxsTmp\*" />
         <FilePathCondition Path="%WINDIR%\Registration\CRMLog\*" />
       </Exceptions>
     </FilePathRule>

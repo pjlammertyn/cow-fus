@@ -41,16 +41,20 @@ func TestAuthorizeClaimFlow(t *testing.T) {
 		t.Fatalf("GET /authorize with wrong claim: got %d, want 403", rec.Code)
 	}
 
-	// 3. Valid claim token sets HttpOnly SameSite=Strict flow_tok cookie and redirects to /authorize?prompt=login
+	// 3. Valid claim token sets HttpOnly SameSite=Strict flow_tok cookie and returns a same-origin meta-refresh to /authorize?prompt=login
 	req = httptest.NewRequest(http.MethodGet, "/authorize?claim="+claim+"&user_hint=nurse1", nil)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("GET /authorize with valid claim: got %d, want 303", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /authorize with valid claim: got %d, want 200", rec.Code)
 	}
-	loc := rec.Header().Get("Location")
-	if loc != "/authorize?prompt=login&user_hint=nurse1" {
-		t.Fatalf("unexpected redirect location: %q", loc)
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET /authorize with valid claim: Cache-Control=%q, want no-store", rec.Header().Get("Cache-Control"))
+	}
+	loc := "/authorize?prompt=login&user_hint=nurse1"
+	wantMeta := `<meta http-equiv="refresh" content="0;url=/authorize?prompt=login&amp;user_hint=nurse1">`
+	if !strings.Contains(rec.Body.String(), wantMeta) {
+		t.Fatalf("GET /authorize body missing meta-refresh %q: %s", wantMeta, rec.Body.String())
 	}
 	var flowCookie *http.Cookie
 	for _, ck := range rec.Result().Cookies() {
@@ -328,8 +332,15 @@ func TestCallbackAndAppSessionFlow(t *testing.T) {
 	code := p.IssueCode(sid)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/cb?code="+code, nil))
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/app" {
-		t.Fatalf("GET /cb: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /cb: code=%d, want 200", rec.Code)
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET /cb: Cache-Control=%q, want no-store", rec.Header().Get("Cache-Control"))
+	}
+	wantCBMeta := `<meta http-equiv="refresh" content="0;url=/app">`
+	if !strings.Contains(rec.Body.String(), wantCBMeta) {
+		t.Fatalf("GET /cb body missing meta-refresh %q: %s", wantCBMeta, rec.Body.String())
 	}
 	var sidCookie *http.Cookie
 	for _, ck := range rec.Result().Cookies() {

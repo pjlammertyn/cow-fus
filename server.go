@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -654,6 +655,19 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// writeSameOriginRedirect returns a 200 OK HTML meta-refresh instead of an HTTP 303.
+// Browsers launched via a file:// launch.html start a cross-site navigation; an HTTP
+// redirect preserves that cross-site initiator and withholds SameSite=Strict cookies
+// on the target request, whereas a 200 OK document on this origin starts a fresh
+// same-origin navigation so flow_tok / sid cookies are sent while keeping Strict.
+func writeSameOriginRedirect(w http.ResponseWriter, target string) {
+	escaped := html.EscapeString(target)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=` + escaped + `"><a href="` + escaped + `">Continue</a>`))
+}
+
 func (p *idp) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/static/", webStaticHandler())
@@ -702,7 +716,7 @@ func (p *idp) Handler() http.Handler {
 			if hint != "" {
 				redirectTarget += "&user_hint=" + url.QueryEscape(hint)
 			}
-			http.Redirect(w, r, redirectTarget, http.StatusSeeOther)
+			writeSameOriginRedirect(w, redirectTarget)
 			return
 		}
 		if flow == "" {
@@ -916,7 +930,7 @@ func (p *idp) Handler() http.Handler {
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: "sid", Value: ce.sid, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-		http.Redirect(w, r, "/app", http.StatusSeeOther)
+		writeSameOriginRedirect(w, "/app")
 	})
 
 	mux.HandleFunc("/app", func(w http.ResponseWriter, r *http.Request) {
