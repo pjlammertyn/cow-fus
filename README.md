@@ -1,0 +1,204 @@
+# 🐄 cow-fus
+
+**Open-source Fast User Switching (FUS) for healthcare Computers on Wheels (COWs / WOWs).**
+
+`cow-fus` is a lightweight, self-hosted alternative to enterprise tap-and-go platforms like Imprivata OneSign. It enables clinicians to rapidly switch sessions on shared hospital workstations using PC/SC RFID/NFC proximity badges—preserving active workflows, enforcing idle lockouts, and keeping clinical carts moving without per-seat license lock-in.
+
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6.svg)](#requirements)
+[![Status](https://img.shields.io/badge/status-alpha-orange.svg)](#build--quick-start)
+
+---
+
+## Why cow-fus?
+
+Shared clinical workstations require rapid authentication without sacrificing security. Creating or switching full Windows user profiles typically takes 10–30+ seconds, slowing down care delivery. `cow-fus` runs clinicians on a single shared Windows autologon kiosk account and swaps only the authenticated user session:
+
+- **PC/SC Smart Card & DESFire EV1 Support:** Reads badges exclusively from physical Windows Smart Card (`winscard.dll`) readers (e.g., integrated DT Research DT584TM readers, HID Global OMNIKEY 5022)—keyboard-wedge input is disabled. Supports explicit `"desfire"` (AES-authenticated DESFire EV1 data) or `"uid"` (MIFARE card UID) modes.
+- **12-Hour Shift Credential Cache:** Clinicians enter their password once per shift; it is held in memory encrypted with AES-256-GCM for 12 hours (`shiftStore`). Plaintext passwords are never written to disk or logs.
+- **Tap-to-Lock & Tap-to-Switch:** Tapping the active clinician's own badge immediately locks the cart; tapping another clinician's badge switches straight to their session (or clears the previous session and prompts for a password if not yet cached).
+- **One-Time Badge Self-Enrollment:** Unrecognized badges show a 60-second enrollment prompt. After a valid AD login, a 1-to-1 mapping is stored in `C:\ProgramData\cow-fus\badges.json` and automatically pruned after 12 hours.
+- **Active Directory & Entra ID Ready:** Binds via native Windows LDAP (`wldap32.dll` with `LDAP_OPT_SIGN` and `LDAP_OPT_ENCRYPT`) for badge lookups (`employeeID`) and password verification, integrates with Microsoft Entra ID OIDC / Seamless SSO, and includes a built-in mock IdP fallback for testing without an external IdP.
+- **Per-User Network Drives & Hub (`/app`):** Synchronously maps `G:` (`share_shared`) and `U:` (`share_personal` with `{username}`) using the active clinician's AD credentials and redirects the `Documents` known folder to `U:\`. Launches a disposable Microsoft Edge profile pointing at `/app` (quick buttons for Outlook Online, Intranet, and Lock/Sign-off), automatically reopening if closed.
+- **Optional EHR SSO (Java Access Bridge):** Automates login/logout for Java Swing EHR clients (e.g., KWS) via `windowsaccessbridge-64.dll`, failing closed by terminating the EHR process if logout fails.
+- **Energy-Saving Screensaver:** Blanks the lock screen to black and lowers polling frequency after 5 minutes of inactivity; any mouse, touch, keyboard, or badge event wakes it immediately.
+
+---
+
+## Architecture
+
+`cow-fus` is a single Go binary (`cow-fus.exe`) running in cooperating roles:
+
+1. **Launcher Service / Controller (`main.go`, Session 0):** Manages the session state machine (`machine.go`), monitors PC/SC smart card readers (`badge.go`), spawns child processes inside Windows Job Objects (`winproc.go`), and hosts the loopback HTTP server (`server.go`).
+2. **Interactive UI Helper (`helper.go`, Session 1):** Runs in the console session, creates and switches between the `winsta0\Default` and `winsta0\CowLock` desktops (`SwitchDesktop`), tracks idle time (`GetLastInputInfo`) every second, manages `G:`/`U:` network drives, enforces low-level keyboard hooks (`Win+E`, `Win+L`), handles Java Access Bridge EHR SSO, and closes non-protected user windows on user switch.
+3. **Loopback IdP & Work-App Hub (`server.go`, `127.0.0.1:8765`):** Serves `/authorize`, `/login`, `/badge-poll`, `/badge-clear`, `/app` (with `/app/hb` and `/app/closed` tab monitoring), and AES-256-GCM encrypted `/helper/*` IPC endpoints.
+
+```mermaid
+flowchart TB
+    subgraph S0["Session 0: cow-fus service (SYSTEM)"]
+        SM["State Machine (machine.go)<br/>BOOT / READY / ACTIVE / LOCKED / RESETTING"]
+        IDP["Loopback Server (server.go)<br/>/authorize, /login, /badge-poll, /app, /helper/*"]
+        SC["PC/SC Smart Card Watcher (badge.go)<br/>winscard.dll + DESFire EV1 + AD LDAP"]
+        SP["Process Spawner + Job Objects (winproc.go)<br/>KILL_ON_JOB_CLOSE + Protected Helper DACL"]
+        SM <--> IDP
+        SC --> IDP
+        SM --> SP
+    end
+
+    subgraph S1["Session 1: Interactive Console (Shared AD Kiosk Account)"]
+        subgraph DLock["Desktop: winsta0\CowLock"]
+            LB["Lock/Login Browser (m.screen)<br/>Edge Kiosk Mode (--kiosk) + 5m Screensaver"]
+        end
+
+        subgraph DDef["Desktop: winsta0\Default"]
+            HLP["UI Helper (helper.go)<br/>SwitchDesktop, GetLastInputInfo, Drives, WM_CLOSE"]
+            WB["Work Browser (m.work)<br/>Edge (/app: Outlook, Intranet, Lock)"]
+            EHR["Optional EHR Fat Client (JAB SSO)"]
+            EXP["File Explorer (explorer.exe)<br/>Mapped drives: G: and U:"]
+        end
+    end
+
+    LB -- "POST /login & GET /badge-poll" --> IDP
+    WB -- "GET /cb & POST /lock, /app/hb" --> IDP
+    HLP <-- "1s Heartbeat & AES-GCM Commands (/helper/poll)" --> IDP
+    SP -- "CreateProcessAsUser (CowLock)" --> LB
+    SP -- "CreateProcessAsUser (Default)" --> HLP
+    SP -- "CreateProcessAsUser (Default)" --> WB
+    SP -- "CreateProcessAsUser (Default)" --> EHR
+```
+
+### State Machine Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> BOOT
+    BOOT --> RESETTING : Helper active (startup)
+    RESETTING --> READY : Wipe profiles, restart EHR, show CowLock login
+
+    READY --> ACTIVE : Badge scan / login (map G:/U:, open work browser, switch to Default)
+
+    ACTIVE --> LOCKED : Idle >= T1, Lock button, Win+L, or owner badge tap
+    LOCKED --> ACTIVE : Same user badge (instant resume)
+    LOCKED --> ACTIVE : Other cached user badge (switchOwner)
+
+    ACTIVE --> RESETTING : Other uncached user badge / Helper lost / Session change
+    LOCKED --> RESETTING : Locked >= T2 / Other uncached user badge / Session change
+```
+
+---
+
+## Windows OS Primitives & Security
+
+- **Dual Desktops (`winsta0\Default` vs. `winsta0\CowLock`):** Clinician apps and the work browser run on `Default`; the lock/login browser runs isolated on `CowLock`. Window station and desktop ACEs exclude `WRITE_DAC`, `WRITE_OWNER`, `DELETE`, and `DESKTOP_SWITCHDESKTOP` for interactive processes. `CowLock` receives a Protected DACL granting full control only to `SYSTEM` and `Administrators`.
+- **Job Objects & Protected Helper IPC:** Every spawned process runs inside a Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. `cow-fus.exe helper` receives its IPC token through the `COW_FUS_HELPER_TOKEN` environment variable (cleared immediately via `os.Unsetenv`, never passed on the command line), applies a Protected Process/Thread DACL, and receives AES-256-GCM encrypted, timestamp-checked commands over `/helper/poll`.
+- **Clean Per-User Drive Isolation:** On logout, lock-timeout reset, or user switch, `unmapUserDrivesLocked` clears the clipboard, closes Explorer windows, restores the `Documents` folder, cancels `G:`/`U:`, runs `net use * /delete /y`, and purges `HKCU\Network` and `MountPoints2` caches so the next clinician never inherits an SMB session.
+- **Session & CSRF Protection:** `/authorize` exchanges a single-use bootstrap claim for an `HttpOnly`, `SameSite=Strict` `flow_tok` cookie (never placed on Edge's command line). Actions on `/app` require a valid `X-CSRF-Token`. Browser profiles disable Edge's password manager and WAM implicit sign-in (`msSingleSignOn`, `msImplicitSignin`).
+- **Kiosk Lockdown Policies:** While active, `cow-fus` manages HKLM and per-user `HKEY_USERS\<KioskUserSID>` policies (`DisableLockWorkstation`, `HideFastUserSwitching`, `DisableTaskMgr`, `NoLogoff`, `StartMenuLogOff`, and lock-screen `DisableChangePassword` / `NoClose`) so clinicians never fall into the underlying kiosk account's Windows lock screen. `Win+L` is intercepted and routed to `cow-fus` lock.
+- **Strict ACLs & DPAPI Secrets:** Both `cow-fus.exe install` and `scripts\deploy-remote.ps1` disable NTFS inheritance on `C:\ProgramData\cow-fus` and restrict `cow-fus.toml` exclusively to `NT AUTHORITY\SYSTEM` and `BUILTIN\Administrators`. `C:\ProgramData\cow-fus\profiles` grants only `Modify` (`M`) to the kiosk account. Plaintext `desfire_key` values are encrypted with machine-scoped Windows DPAPI (`CryptProtectData` / `LocalMachine`, entropy `cow-fus-desfire-v1`) and stored as `desfire_key = "dpapi:<base64>"`.
+
+---
+
+## Requirements
+
+- **OS:** Windows 10 (21H2+) or Windows 11 (Pro / Enterprise).
+- **Directory:** On-premises Active Directory (LDAP/Kerberos); optional Microsoft Entra ID tenant for OIDC/Seamless SSO.
+- **Hardware:** Physical USB or integrated PC/SC RFID/NFC smart card reader (e.g., DT584TM integrated reader, HID OMNIKEY 5022).
+- **Privileges:** Local Administrator rights for service installation, policy enforcement, and autologon configuration.
+- **Build Toolchain:** Go 1.25+ on Windows (only dependency outside stdlib is `golang.org/x/sys`).
+
+---
+
+## Build & Quick Start
+
+### 1. Build from Source
+
+```powershell
+go build -o cow-fus.exe .
+```
+
+### 2. Configure (`cow-fus.toml`)
+
+Copy [`cow-fus.toml.example`](cow-fus.toml.example) to `cow-fus.toml` (gitignored) and customize for your environment. At runtime the service reads `C:\ProgramData\cow-fus\cow-fus.toml`:
+
+```toml
+addr           = "127.0.0.1:8765"
+app            = "" # Optional fat client EHR command line (leave empty to disable)
+browser        = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+domain         = "example.lan"
+share          = '::{20D04FE0-3AEA-1069-A2D8-08002B30309D}'
+share_shared   = '\\filesrvr.example.lan\Shared'
+share_personal = '\\filesrvr.example.lan\personal\{username}'
+
+# Microsoft Entra ID OIDC settings (leave empty to use the built-in mock IdP)
+tenant_id = ""
+client_id = ""
+
+windowed    = false
+debug       = false # Show a live scrollable debug log panel on login and menu screens
+t1          = "120s"
+t2          = "3600s"
+close_grace = "5s"
+profiles    = "" # Default: C:\ProgramData\cow-fus\profiles
+
+# Badge identification mode: "uid" (card UID) or "desfire" (encrypted DESFire data)
+badge_id_mode = "desfire"
+
+# DESFire EV1 AES settings (never commit a plaintext key; supply at deploy time)
+desfire_key    = ""
+desfire_aid    = "EE0003"
+desfire_key_no = 1
+desfire_file   = 1
+desfire_offset = 0
+desfire_length = 3
+desfire_format = "binary_be"
+desfire_digits = 6
+```
+
+Run locally in debug mode (everything in the current session):
+
+```powershell
+.\cow-fus.exe run -config .\cow-fus.toml
+```
+
+### 3. Deploy Remotely (`scripts\deploy-remote.ps1`)
+
+Deploy to one or more COWs over WinRM with an existing Active Directory account for Windows Autologon:
+
+```powershell
+.\scripts\deploy-remote.ps1 `
+    -ComputerName "COW01" `
+    -Credential (Get-Credential) `
+    -KioskUser "example.lan\kioskuser" `
+    -SkipReboot
+```
+
+`deploy-remote.ps1` automates:
+1. Building `cow-fus.exe` locally, stopping any existing `cow-fus` service/processes.
+2. Ensuring **Secondary Logon (`seclogon`)** and **Windows Smart Card (`SCardSvr`)** are running and set to Automatic.
+3. Copying `cow-fus.exe` (when SHA256 changes), encrypting `desfire_key` with machine-scoped DPAPI (`cow-fus-desfire-v1`), writing `C:\ProgramData\cow-fus\cow-fus.toml`, and locking down ACLs.
+4. Configuring Windows Autologon via the `DefaultPassword` LSA secret (`advapi32.dll`, memory zeroed after use) and Winlogon registry keys.
+5. Granting `Modify` on `C:\ProgramData\cow-fus\profiles` to the kiosk account and installing/starting the `cow-fus` service.
+
+### 4. Uninstall (`scripts\uninstall-remote.ps1`)
+
+Remove `cow-fus`, revert kiosk policies, disable Windows Autologon, and clear the `DefaultPassword` LSA secret:
+
+```powershell
+.\scripts\uninstall-remote.ps1 -ComputerName "COW01" -Credential (Get-Credential)
+```
+
+### 5. Manage Windows Autologon Independently
+
+Enable or disable Windows Autologon without modifying `cow-fus` binaries, services, or kiosk policies:
+
+```powershell
+.\scripts\enable-autologon-remote.ps1 -ComputerName "COW01" -Credential (Get-Credential)
+.\scripts\disable-autologon-remote.ps1 -ComputerName "COW01" -Credential (Get-Credential)
+```
+
+### 6. Update Bundled Frontend Vendor Library
+
+To rebuild `web\vendor\lit-signals.js` (pinned `lit` + `@lit-labs/signals` bundled offline with `esbuild`):
+
+```powershell
+.\scripts\update-vendor.ps1
+```

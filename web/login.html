@@ -1,0 +1,9 @@
+{{define "content"}}
+<cow-fus-login
+	data-flow="{{.Flow}}"
+	data-hint="{{.Hint}}"
+	data-placeholder-u="{{.PlaceholderU}}"
+	data-has-reader="{{if .HasReader}}true{{else}}false{{end}}">
+</cow-fus-login>
+<script type="module" src="/static/login.js"></script>
+{{end}}

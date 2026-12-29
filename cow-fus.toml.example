@@ -1,0 +1,66 @@
+# cow-fus Example Configuration
+# Copy to cow-fus.toml (gitignored) and customize for your environment.
+
+# Loopback listen address of the local server + helper API
+addr = "127.0.0.1:8765"
+
+# Fat client EHR executable (started on winsta0\Default; leave empty to disable)
+app = '"C:\Program Files (x86)\JWS\Java Web Start\javaws.exe" https://ehr.example.lan/jws/App.jnlp'
+
+# Chromium-based browser executable
+browser = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+
+# Default Active Directory domain for File Explorer network credentials
+domain = "example.lan"
+
+# Target folder or UNC share opened by File Explorer (default: This PC)
+share = '::{20D04FE0-3AEA-1069-A2D8-08002B30309D}'
+
+# Network shares mapped upon login with the authenticated user credentials
+share_shared   = '\\filesrvr.example.lan\Shared'
+share_personal = '\\filesrvr.example.lan\personal\{username}'
+
+# Microsoft Entra ID OIDC settings (leave empty to use the built-in mock IdP)
+tenant_id = "00000000-0000-0000-0000-000000000000"
+client_id = "00000000-0000-0000-0000-000000000000"
+
+# Use --app window for the lock screen instead of fullscreen kiosk (for local debugging)
+windowed = false
+
+# Show a live scrollable auto-scrolling debug log panel on the login screen and menu screen
+debug = false
+
+# Timers and timeouts (started only after a user logs in)
+t1          = "120s"  # Idle time while ACTIVE before locking the screen
+t2          = "3600s" # Idle time while LOCKED before resetting the background session
+close_grace = "5s"    # Grace period for the EHR app to exit cleanly on WM_CLOSE
+
+# Root folder for throwaway browser profiles (leave empty for default temp/ProgramData path)
+profiles = ""
+
+# Badge identification mode: "uid" (card UID) or "desfire" (encrypted DESFire data via desfire_key)
+badge_id_mode = "desfire"
+
+# DESFire EV1 AES settings
+# 16-byte AES key (32 hex chars); NEVER commit a plaintext key to Git.
+# Leave empty here and supply at deploy time via deploy-remote.ps1 -DesfireKey (or interactive prompt),
+# which encrypts it with machine-scoped Windows DPAPI on the target host.
+desfire_key    = ""
+desfire_aid    = "EE0003"    # 3-byte Application ID in hex (e.g. "EE0003" or Nedap "F55000")
+desfire_key_no = 1           # Key number inside the application
+desfire_file   = 1           # File number (1 for EE0003, 0 for Nedap F55000)
+desfire_offset = 0           # Byte offset in file (0 for EE0003, 3 for Nedap F55000)
+desfire_length = 3           # Number of bytes to read (3 for EE0003, 10 for Nedap F55000)
+desfire_format = "binary_be" # "binary_be", "binary_le", "packed_bcd", or "ascii"
+desfire_digits = 6           # Zero-pad output to N digits (e.g. 6 -> "003807"; 0 = strip leading zeros)
+
+# Automated EHR SSO login/logout via Java Access Bridge
+sso_ehr           = false
+ehr_ad_attribute  = "extensionAttribute1" # AD attribute for EHR username: "sAMAccountName" (or empty) or e.g. "extensionAttribute1"
+ehr_window_title  = "KWS"                 # Prefix of the main EHR window title
+ehr_login_dialog  = "Login"               # Title of the EHR login dialog
+ehr_user_field    = "Loginnaam"           # Swing UI accessible name of the username field in the Login dialog
+ehr_pass_field    = "Paswoord"            # Swing UI accessible name of the password field in the Login dialog
+ehr_ok_button     = "OK"                  # Accessible name of the login submit button
+ehr_logout_button = ""                    # Optional JAB logout button/menu name (empty = Ctrl+L shortcut)
+ehr_jab_dll       = ""                    # Optional path to windowsaccessbridge-64.dll (empty = auto-detect)

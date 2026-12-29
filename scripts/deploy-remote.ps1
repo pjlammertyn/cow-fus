@@ -1,0 +1,452 @@
+<#
+.SYNOPSIS
+    Deploys and installs the cow-fus Kiosk Launcher service onto one or more remote computers,
+    and configures Windows Autologon for an existing Active Directory user.
+
+.DESCRIPTION
+    1. Ensures cow-fus.exe exists locally (building with go build).
+    2. Resolves the existing AD kiosk account and credentials.
+    3. Connects to the remote computer(s) over PowerShell Remoting (WinRM).
+    4. Stops any existing cow-fus service and processes.
+    5. Copies cow-fus.exe and cow-fus.toml to the remote computer.
+    6. Configures Windows Autologon (LSA DefaultPassword + Winlogon) for the specified AD user.
+    7. Configures folder permissions and installs/starts the cow-fus service.
+
+.EXAMPLE
+    # Deploy using AD user AZO\kioskuser (will prompt securely for password)
+    .\scripts\deploy-remote.ps1 -ComputerName "CWICT1" -Credential (Get-Credential) -KioskUser "AZO\cow-user" -SkipReboot
+
+.EXAMPLE
+    # Deploy specifying username, domain, and password
+    .\scripts\deploy-remote.ps1 -ComputerName "CWICT1" -Credential (Get-Credential) -KioskUser "cow-user" -KioskDomain "azo.lan" -KioskPassword "MySecretPass!"
+
+.EXAMPLE
+    # Deploy passing a PSCredential object for the kiosk user
+    .\scripts\deploy-remote.ps1 -ComputerName "CWICT1" -Credential (Get-Credential) -KioskCredential (Get-Credential)
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true, Position = 0)]
+    [string[]]$ComputerName,
+
+    [System.Management.Automation.PSCredential]$Credential,
+
+    [string]$ExePath = "",
+    [string]$ConfigPath = "",
+
+    [switch]$Windowed,
+    [switch]$SkipReboot,
+
+    [string]$KioskUser,
+    [string]$KioskDomain,
+    [string]$KioskPassword,
+    [System.Management.Automation.PSCredential]$KioskCredential,
+    [string]$DesfireKey,
+    [switch]$UseSSL
+)
+
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = Split-Path -Path $PSScriptRoot -Parent
+if ([string]::IsNullOrWhiteSpace($ExePath)) {
+    $ExePath = Join-Path $RepoRoot "cow-fus.exe"
+} elseif (-not [System.IO.Path]::IsPathRooted($ExePath)) {
+    $ExePath = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ExePath))
+}
+
+if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
+    $ConfigPath = Join-Path $RepoRoot "cow-fus.toml"
+} elseif (-not [System.IO.Path]::IsPathRooted($ConfigPath)) {
+    $ConfigPath = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ConfigPath))
+}
+
+# --- 1. Build cow-fus.exe and verify config exists locally ---
+Write-Host "Building $ExePath locally..." -ForegroundColor Cyan
+Push-Location $RepoRoot
+try {
+    go build -o $ExePath .
+    if ($LASTEXITCODE -ne 0) {
+        throw "go build failed"
+    }
+} finally {
+    Pop-Location
+}
+if (-not (Test-Path $ConfigPath)) {
+    throw "Configuration file not found: $ConfigPath"
+}
+
+$ResolvedExe = (Resolve-Path $ExePath).Path
+$TomlContent = Get-Content -Path $ConfigPath -Raw -Encoding UTF8
+
+# On remote machines, default windowed = false unless -Windowed was explicitly passed
+if (-not $Windowed) {
+    $TomlContent = $TomlContent -replace '(?m)^(\s*windowed\s*=\s*)true\b', '${1}false'
+}
+
+# If badge_id_mode = "desfire" and desfire_key is empty in TOML, prompt securely at deploy time
+if (($TomlContent -match '(?mi)^\s*badge_id_mode\s*=\s*["'']desfire["'']') -and
+    ($TomlContent -match '(?m)^\s*desfire_key\s*=\s*["'']\s*["'']')) {
+    if (-not $DesfireKey) {
+        $secDesfire = Read-Host "Enter 32-hex-char DESFire EV1 AES key (will be DPAPI-encrypted on target)" -AsSecureString
+        $dfBSTR = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secDesfire)
+        try {
+            $DesfireKey = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($dfBSTR)
+        } finally {
+            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($dfBSTR)
+        }
+    }
+    $cleanDesfire = ($DesfireKey -replace '[\s-]', '')
+    if ($cleanDesfire -notmatch '^[0-9a-fA-F]{32}$') {
+        throw "Invalid DESFire key: expected 32 hexadecimal characters (16-byte AES key)."
+    }
+    $DesfireKey = $cleanDesfire
+}
+
+# --- 2. Resolve Active Directory Kiosk Credentials ---
+$DefaultDomain = "azo.lan"
+if ($TomlContent -match '(?m)^\s*domain\s*=\s*["'']([^"'']+)["'']') {
+    $DefaultDomain = $Matches[1]
+}
+
+if ($KioskCredential) {
+    $netCred = $KioskCredential.GetNetworkCredential()
+    $KioskUser = $netCred.UserName
+    if ($netCred.Domain) { $KioskDomain = $netCred.Domain }
+    $KioskPassword = $netCred.Password
+}
+
+if ($KioskUser) {
+    if ($KioskUser -match '^([^\\/@]+)[\\/](.+)$') {
+        $KioskDomain = $Matches[1]
+        $KioskUser   = $Matches[2]
+    } elseif ($KioskUser -match '^(.+)@(.+)$') {
+        $KioskUser   = $Matches[1]
+        $KioskDomain = $Matches[2]
+    }
+} else {
+    $inputUser = Read-Host "Enter existing Active Directory kiosk username (e.g. '$DefaultDomain\cow-user' or 'cow-user')"
+    if ($inputUser -match '^([^\\/@]+)[\\/](.+)$') {
+        $KioskDomain = $Matches[1]
+        $KioskUser   = $Matches[2]
+    } elseif ($inputUser -match '^(.+)@(.+)$') {
+        $KioskUser   = $Matches[1]
+        $KioskDomain = $Matches[2]
+    } else {
+        $KioskUser = $inputUser
+    }
+}
+
+if (-not $KioskDomain) {
+    $KioskDomain = $DefaultDomain
+}
+
+if ($KioskUser -notmatch '^[a-zA-Z0-9._-]+$') {
+    throw "Invalid KioskUser '$KioskUser': only alphanumeric, '.', '_', and '-' characters are allowed."
+}
+if ($KioskDomain -and $KioskDomain -notmatch '^[a-zA-Z0-9._-]+$') {
+    throw "Invalid KioskDomain '$KioskDomain': only alphanumeric, '.', '_', and '-' characters are allowed."
+}
+
+if (-not $KioskPassword) {
+    $promptUser = if ($KioskDomain) { "$KioskDomain\$KioskUser" } else { $KioskUser }
+    $passPrompt = Read-Host "Enter password for AD user '$promptUser'" -AsSecureString
+    $BSTR = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($passPrompt)
+    $KioskPassword = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($BSTR)
+    [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($BSTR)
+}
+
+# --- 3. Deploy to Each Remote Computer ---
+foreach ($Target in $ComputerName) {
+    Write-Host "`n=== Deploying cow-fus to $Target ===" -ForegroundColor Cyan
+
+    $SessParams = @{ ComputerName = $Target }
+    if ($Credential) {
+        $SessParams.Credential = $Credential
+    }
+    if ($UseSSL) {
+        $SessParams.UseSSL = $true
+    }
+
+    $Session = New-PSSession @SessParams
+    try {
+        # 1. Stop existing service/processes and prepare directories on remote host
+        Invoke-Command -Session $Session -ScriptBlock {
+            $ErrorActionPreference = "Stop"
+            $BinDir  = "C:\Program Files\cow-fus"
+            $DataDir = "C:\ProgramData\cow-fus"
+            $ProfDir = "$DataDir\profiles"
+
+            if (Get-Service -Name "cow-fus" -ErrorAction SilentlyContinue) {
+                Write-Host "[$env:COMPUTERNAME] Stopping existing cow-fus service..."
+                Stop-Service -Name "cow-fus" -Force -ErrorAction SilentlyContinue
+                & "$BinDir\cow-fus.exe" uninstall 2>$null | Out-Null
+            }
+            Get-Process -Name "cow-fus" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 500
+
+            # Ensure Secondary Logon service (seclogon) is running (required by CreateProcessWithLogonW)
+            Set-Service -Name "seclogon" -StartupType Automatic -ErrorAction SilentlyContinue
+            Start-Service -Name "seclogon" -ErrorAction SilentlyContinue
+
+            # Ensure Windows Smart Card service (SCardSvr) is running (for DT584TM integrated RFID/Mifare)
+            Set-Service -Name "SCardSvr" -StartupType Automatic -ErrorAction SilentlyContinue
+            Start-Service -Name "SCardSvr" -ErrorAction SilentlyContinue
+
+            New-Item -ItemType Directory -Force -Path $BinDir, $ProfDir | Out-Null
+        }
+
+        # 2. Copy cow-fus.exe (if hash differs) and cow-fus.toml to remote host
+        $LocalExeHash = (Get-FileHash -Path $ResolvedExe -Algorithm SHA256).Hash
+        $RemoteExeHash = Invoke-Command -Session $Session -ScriptBlock {
+            $RemoteExe = "C:\Program Files\cow-fus\cow-fus.exe"
+            if (Test-Path $RemoteExe) {
+                return (Get-FileHash -Path $RemoteExe -Algorithm SHA256).Hash
+            }
+            return ""
+        }
+        if ($LocalExeHash -ne $RemoteExeHash) {
+            Write-Host "[$Target] Copying cow-fus.exe (SHA256 changed)..."
+            Copy-Item -Path $ResolvedExe -Destination "C:\Program Files\cow-fus\cow-fus.exe" -ToSession $Session -Force
+        } else {
+            Write-Host "[$Target] cow-fus.exe is already up to date (SHA256 matches)." -ForegroundColor Gray
+        }
+
+        Write-Host "[$Target] Copying cow-fus.toml (encrypting desfire_key with DPAPI and restricting ACLs)..."
+        Invoke-Command -Session $Session -ArgumentList $TomlContent, $DesfireKey -ScriptBlock {
+            param($Toml, $InjectedDesfireKey)
+            $ErrorActionPreference = "Stop"
+            $DataDir = "C:\ProgramData\cow-fus"
+            $CfgDest = "$DataDir\cow-fus.toml"
+
+            # Restrict C:\ProgramData\cow-fus before writing config so files inside never inherit Users:RX
+            icacls $DataDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:RX" | Out-Null
+
+            # Encrypt plaintext desfire_key in-memory using machine-scoped DPAPI before writing to disk
+            $Toml = [regex]::Replace($Toml, '(?m)^(\s*desfire_key\s*=\s*)(["''])([^"'']*)\2', {
+                param($m)
+                $prefix = $m.Groups[1].Value
+                $val    = $m.Groups[3].Value.Trim()
+                if ([string]::IsNullOrWhiteSpace($val) -and -not [string]::IsNullOrWhiteSpace($InjectedDesfireKey)) {
+                    $val = $InjectedDesfireKey.Trim()
+                }
+                if ([string]::IsNullOrWhiteSpace($val) -or $val.StartsWith("dpapi:")) {
+                    return $m.Value
+                }
+                Add-Type -AssemblyName System.Security
+                $entropy    = [System.Text.Encoding]::UTF8.GetBytes("cow-fus-desfire-v1")
+                $plainBytes = [System.Text.Encoding]::UTF8.GetBytes($val)
+                $encBytes   = [System.Security.Cryptography.ProtectedData]::Protect(
+                    $plainBytes,
+                    $entropy,
+                    [System.Security.Cryptography.DataProtectionScope]::LocalMachine
+                )
+                [Array]::Clear($plainBytes, 0, $plainBytes.Length)
+                $b64 = [Convert]::ToBase64String($encBytes)
+                return "${prefix}`"dpapi:$b64`""
+            })
+
+            [System.IO.File]::WriteAllText($CfgDest, $Toml, (New-Object System.Text.UTF8Encoding($false)))
+            icacls $CfgDest /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
+        }
+
+        # 3. Configure automatic sign-in (LSA DefaultPassword + Winlogon) for existing AD user
+        Invoke-Command -Session $Session -ArgumentList $KioskDomain, $KioskUser, $KioskPassword -ScriptBlock {
+            param(
+                [string]$domainName,
+                [string]$user,
+                [string]$pass
+            )
+            $ErrorActionPreference = "Stop"
+
+            # Ensure the domain user is a member of the local Users group (S-1-5-32-545)
+            try {
+                $fullUser = if ($domainName) { "$domainName\$user" } else { $user }
+                $UsersGroup = Get-LocalGroup -SID "S-1-5-32-545"
+                Add-LocalGroupMember -Group $UsersGroup -Member $fullUser -ErrorAction SilentlyContinue
+            } catch {}
+
+            Write-Host "[$env:COMPUTERNAME] Configuring automatic sign-in (LSA DefaultPassword + Winlogon) for $domainName\$user..."
+
+            # Write the DefaultPassword LSA secret directly via advapi32.dll (the exact API Autologon uses),
+            # avoiding GUI MessageBox hangs in non-interactive WinRM (Session 0) sessions.
+            if (-not ("Win32LsaAutologon" -as [type])) {
+                Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class Win32LsaAutologon {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LSA_UNICODE_STRING {
+        public ushort Length;
+        public ushort MaximumLength;
+        public IntPtr Buffer;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LSA_OBJECT_ATTRIBUTES {
+        public int Length;
+        public IntPtr RootDirectory;
+        public IntPtr ObjectName;
+        public uint Attributes;
+        public IntPtr SecurityDescriptor;
+        public IntPtr SecurityQualityOfService;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true, PreserveSig = true)]
+    private static extern uint LsaOpenPolicy(
+        IntPtr SystemName,
+        ref LSA_OBJECT_ATTRIBUTES ObjectAttributes,
+        uint DesiredAccess,
+        out IntPtr PolicyHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true, PreserveSig = true)]
+    private static extern uint LsaStorePrivateData(
+        IntPtr PolicyHandle,
+        ref LSA_UNICODE_STRING KeyName,
+        ref LSA_UNICODE_STRING PrivateData);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaClose(IntPtr ObjectHandle);
+
+    public static void SetDefaultPassword(string password) {
+        LSA_OBJECT_ATTRIBUTES attrs = new LSA_OBJECT_ATTRIBUTES();
+        attrs.Length = Marshal.SizeOf(typeof(LSA_OBJECT_ATTRIBUTES));
+        IntPtr hPolicy = IntPtr.Zero;
+        uint status = LsaOpenPolicy(IntPtr.Zero, ref attrs, 0x000F0FFF, out hPolicy);
+        if (status != 0) {
+            throw new Exception("LsaOpenPolicy failed: 0x" + status.ToString("X8"));
+        }
+        try {
+            string keyStr = "DefaultPassword";
+            LSA_UNICODE_STRING key = new LSA_UNICODE_STRING();
+            key.Buffer = Marshal.StringToHGlobalUni(keyStr);
+            key.Length = (ushort)(keyStr.Length * 2);
+            key.MaximumLength = (ushort)((keyStr.Length + 1) * 2);
+
+            LSA_UNICODE_STRING val = new LSA_UNICODE_STRING();
+            val.Buffer = Marshal.StringToHGlobalUni(password);
+            val.Length = (ushort)(password.Length * 2);
+            val.MaximumLength = (ushort)((password.Length + 1) * 2);
+
+            try {
+                uint st = LsaStorePrivateData(hPolicy, ref key, ref val);
+                if (st != 0) {
+                    throw new Exception("LsaStorePrivateData failed: 0x" + st.ToString("X8"));
+                }
+            } finally {
+                if (val.Buffer != IntPtr.Zero && val.MaximumLength > 0) {
+                    Marshal.Copy(new byte[val.MaximumLength], 0, val.Buffer, val.MaximumLength);
+                }
+                Marshal.FreeHGlobal(key.Buffer);
+                Marshal.FreeHGlobal(val.Buffer);
+            }
+        } finally {
+            LsaClose(hPolicy);
+        }
+    }
+}
+"@
+            }
+            [Win32LsaAutologon]::SetDefaultPassword($pass)
+
+            # Ensure Winlogon registry keys are set for automatic logon
+            $Winlogon = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
+            Set-ItemProperty -Path $Winlogon -Name "AutoAdminLogon"    -Value "1" -Type String
+            Set-ItemProperty -Path $Winlogon -Name "ForceAutoLogon"    -Value "1" -Type String
+            Set-ItemProperty -Path $Winlogon -Name "DefaultDomainName" -Value $domainName -Type String
+            Set-ItemProperty -Path $Winlogon -Name "DefaultUserName"   -Value $user -Type String
+            Remove-ItemProperty -Path $Winlogon -Name "DefaultPassword" -ErrorAction SilentlyContinue
+            Remove-ItemProperty -Path $Winlogon -Name "AutoLogonCount"  -ErrorAction SilentlyContinue
+
+            # Enable 'Launch folder windows in a separate process' (SeparateProcess = 1) system-wide
+            # so secondary user Explorer instances do not hand off to the desktop shell process.
+            $ExpAdvanced = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+            if (-not (Test-Path $ExpAdvanced)) { New-Item -Path $ExpAdvanced -Force | Out-Null }
+            Set-ItemProperty -Path $ExpAdvanced -Name "SeparateProcess" -Value 1 -Type DWord
+
+            # Pre-configure HKLM policies before reboot so Explorer/StartMenuExperienceHost hides
+            # Windows Sign out, Lock, and Switch Account immediately at autologon (Win+L is handled by cow-fus).
+            $SysPol = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+            if (-not (Test-Path $SysPol)) { New-Item -Path $SysPol -Force | Out-Null }
+            Set-ItemProperty -Path $SysPol -Name "DisableLockWorkstation" -Value 1 -Type DWord
+            Set-ItemProperty -Path $SysPol -Name "HideFastUserSwitching"  -Value 1 -Type DWord
+
+            $ExpPol = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+            if (-not (Test-Path $ExpPol)) { New-Item -Path $ExpPol -Force | Out-Null }
+            Set-ItemProperty -Path $ExpPol -Name "NoLogoff"        -Value 1 -Type DWord
+            Set-ItemProperty -Path $ExpPol -Name "StartMenuLogOff" -Value 1 -Type DWord
+
+            foreach ($pm in @("HideSignOut", "HideLock", "HideSwitchAccount")) {
+                $pmPath = "HKLM:\SOFTWARE\Microsoft\PolicyManager\default\Start\$pm"
+                if (-not (Test-Path $pmPath)) { New-Item -Path $pmPath -Force | Out-Null }
+                Set-ItemProperty -Path $pmPath -Name "value" -Value 1 -Type DWord
+            }
+
+            Write-Host "[$env:COMPUTERNAME] Autologon configured for $domainName\$user." -ForegroundColor Green
+        }
+
+        # 4. Configure permissions and ensure clean shell environment
+        Invoke-Command -Session $Session -ArgumentList $KioskDomain, $KioskUser -ScriptBlock {
+            param($domainName, $user)
+            $fullUser = if ($domainName) { "$domainName\$user" } else { $user }
+            icacls "C:\Program Files\cow-fus" /grant "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
+            icacls "C:\ProgramData\cow-fus" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:RX" | Out-Null
+            icacls "C:\ProgramData\cow-fus\cow-fus.toml" /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
+            icacls "C:\ProgramData\cow-fus\profiles" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${fullUser}:(OI)(CI)M" | Out-Null
+
+            try {
+                $Account = New-Object System.Security.Principal.NTAccount($fullUser)
+                $Sid = $Account.Translate([System.Security.Principal.SecurityIdentifier]).Value
+                $HivePath = "C:\Users\$user\NTUSER.DAT"
+                $UnloadedHive = $false
+                if (-not (Test-Path "Registry::HKEY_USERS\$Sid") -and (Test-Path $HivePath)) {
+                    reg load "HKU\$Sid" $HivePath 2>$null | Out-Null
+                    $UnloadedHive = $true
+                }
+                if (Test-Path "Registry::HKEY_USERS\$Sid") {
+                    $UserWinlogon = "Registry::HKEY_USERS\$Sid\Software\Microsoft\Windows NT\CurrentVersion\Winlogon"
+                    Remove-ItemProperty -Path $UserWinlogon -Name "Shell" -ErrorAction SilentlyContinue
+                }
+                if ($UnloadedHive) {
+                    [gc]::Collect()
+                    Start-Sleep -Milliseconds 300
+                    reg unload "HKU\$Sid" 2>$null | Out-Null
+                }
+            } catch {}
+        }
+
+        # 5. Install and start the cow-fus Windows service
+        Invoke-Command -Session $Session -ArgumentList $SkipReboot.IsPresent, $KioskDomain, $KioskUser -ScriptBlock {
+            param($NoReboot, $domainName, $user)
+            $BinExe   = "C:\Program Files\cow-fus\cow-fus.exe"
+            $CfgDest  = "C:\ProgramData\cow-fus\cow-fus.toml"
+            $fullUser = if ($domainName) { "$domainName\$user" } else { $user }
+
+            Write-Host "[$env:COMPUTERNAME] Installing cow-fus service..."
+            & $BinExe install -config $CfgDest -kiosk-user $fullUser
+            if ($LASTEXITCODE -ne 0) {
+                throw "cow-fus.exe install failed with exit code $LASTEXITCODE"
+            }
+
+            if (-not $NoReboot) {
+                Write-Host "[$env:COMPUTERNAME] Rebooting remote computer (skipping service start before reboot)..." -ForegroundColor Cyan
+                shutdown.exe /r /t 2 /f /c "cow-fus installed - rebooting"
+            } else {
+                Write-Host "[$env:COMPUTERNAME] Starting cow-fus service..."
+                Start-Service -Name "cow-fus"
+                Start-Sleep -Seconds 2
+                $svc = Get-Service -Name "cow-fus"
+                Write-Host "[$env:COMPUTERNAME] Service status: $($svc.Status)" -ForegroundColor Green
+
+                $LogFile = "C:\ProgramData\cow-fus\launcher.log"
+                if (Test-Path $LogFile) {
+                    Write-Host "[$env:COMPUTERNAME] Recent log output:" -ForegroundColor Gray
+                    Get-Content -Path $LogFile -Tail 10
+                }
+                Write-Host "[$env:COMPUTERNAME] -SkipReboot specified: skipping automatic reboot." -ForegroundColor Yellow
+            }
+        }
+    } finally {
+        Remove-PSSession -Session $Session -ErrorAction SilentlyContinue
+    }
+}

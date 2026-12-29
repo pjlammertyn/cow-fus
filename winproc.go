@@ -1,0 +1,621 @@
+//go:build windows
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+var (
+	modWtsapi32         = windows.NewLazySystemDLL("wtsapi32.dll")
+	procWTSQuery        = modWtsapi32.NewProc("WTSQueryUserToken")
+	modUser32           = windows.NewLazySystemDLL("user32.dll")
+	modKernel32         = windows.NewLazySystemDLL("kernel32.dll")
+	modAdvapi32         = windows.NewLazySystemDLL("advapi32.dll")
+	procLogonUserW      = modAdvapi32.NewProc("LogonUserW")
+	procImpersonate     = modAdvapi32.NewProc("ImpersonateLoggedOnUser")
+	procCreateWithLogon = modAdvapi32.NewProc("CreateProcessWithLogonW")
+	modWldap32          = windows.NewLazySystemDLL("wldap32.dll")
+	procLdapInitW       = modWldap32.NewProc("ldap_initW")
+	procLdapSetOptionW  = modWldap32.NewProc("ldap_set_optionW")
+	procLdapBindSW      = modWldap32.NewProc("ldap_bind_sW")
+	procLdapSearchSW    = modWldap32.NewProc("ldap_search_sW")
+	procLdapFirstEntry  = modWldap32.NewProc("ldap_first_entry")
+	procLdapGetValuesW  = modWldap32.NewProc("ldap_get_valuesW")
+	procLdapValueFreeW  = modWldap32.NewProc("ldap_value_freeW")
+	procLdapMsgFree     = modWldap32.NewProc("ldap_msgfree")
+	procLdapUnbind      = modWldap32.NewProc("ldap_unbind")
+	procOpenDesktop     = modUser32.NewProc("OpenDesktopW")
+	procCloseDesktop    = modUser32.NewProc("CloseDesktop")
+)
+
+const (
+	logon32LogonNewCredentials = 9
+	logon32ProviderWinNT50     = 3
+	logonNetCredentialsOnly    = 0x00000002
+)
+
+// ---------------------------------------------------------------- Job objects
+
+// Job wraps a Windows Job Object. Killing the job kills every process in it,
+// including children, and KILL_ON_JOB_CLOSE makes everything die if the
+// service itself dies (fail closed).
+type Job struct{ h windows.Handle }
+
+func NewJob() (*Job, error) {
+	h, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(h, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	return &Job{h: h}, nil
+}
+
+func (j *Job) Kill() {
+	if j == nil || j.h == 0 {
+		return
+	}
+	windows.TerminateJobObject(j.h, 1)
+	windows.CloseHandle(j.h)
+	j.h = 0
+}
+
+// ------------------------------------------------------------ Session / token
+
+// Spawner starts processes in the interactive console session.
+// debug: start as the current user (no session 0 / token needed).
+type Spawner struct {
+	token windows.Token
+	sid   uint32
+	debug bool
+}
+
+func (s *Spawner) Debug() bool       { return s.debug }
+func (s *Spawner) SessionID() uint32 { return s.sid }
+
+// UserSIDString returns the SID string (e.g. "S-1-5-21-...") of the interactive console user
+// (or the current process user in debug mode), used to apply per-user HKCU policies as SYSTEM.
+func (s *Spawner) UserSIDString() string {
+	tok := s.token
+	if tok == 0 {
+		tok = windows.GetCurrentProcessToken()
+	}
+	u, err := tok.GetTokenUser()
+	if err != nil || u == nil || u.User.Sid == nil {
+		return ""
+	}
+	return u.User.Sid.String()
+}
+
+// Refresh acquires the primary token of the user logged on at the console.
+// Needs SYSTEM (SE_TCB). Fails while nobody is logged on yet.
+func (s *Spawner) Refresh() error {
+	if s.token != 0 {
+		s.token.Close()
+		s.token = 0
+	}
+	sid := windows.WTSGetActiveConsoleSessionId()
+	if sid == 0xFFFFFFFF {
+		return errors.New("no active console session")
+	}
+	var t windows.Token
+	r, _, e := procWTSQuery.Call(uintptr(sid), uintptr(unsafe.Pointer(&t)))
+	if r == 0 {
+		return fmt.Errorf("WTSQueryUserToken(session %d): %v", sid, e)
+	}
+	s.token = t
+	s.sid = sid
+	return nil
+}
+
+// Start launches exe in the given desktop ("default" or a custom name) of
+// WinSta0 and puts it in job before it runs a single instruction.
+func (s *Spawner) Start(job *Job, exe string, args []string, desktop string) (uint32, error) {
+	return s.start(job, exe, args, nil, desktop, 0, false)
+}
+
+// StartHidden is Start without a console window (used for the console-subsystem
+// helper, which otherwise shows a closable "DOS" window on the user's desktop).
+func (s *Spawner) StartHidden(job *Job, exe string, args []string, extraEnv []string, desktop string) (uint32, error) {
+	const createNoWindow = 0x08000000
+	return s.start(job, exe, args, extraEnv, desktop, createNoWindow, true)
+}
+
+func buildEnvBlock(base *uint16, extra []string) ([]uint16, error) {
+	var out []uint16
+	if base != nil {
+		const maxEnvUnits = 32768
+		p := unsafe.Slice(base, maxEnvUnits)
+		for i := 0; i < len(p)-1; i++ {
+			if p[i] == 0 && p[i+1] == 0 {
+				out = append(out, p[:i+1]...)
+				break
+			}
+		}
+	}
+	for _, kv := range extra {
+		u, err := windows.UTF16FromString(kv)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u...)
+	}
+	out = append(out, 0)
+	return out, nil
+}
+
+// protectProcessDACL locks the process and thread kernel objects with a Protected DACL
+// granting GENERIC_ALL only to SYSTEM (SY) and Administrators (BA), preventing the
+// console kiosk user from terminating, suspending, or reading memory/PEB of the helper.
+func protectProcessDACL(handles ...windows.Handle) {
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)")
+	if err != nil {
+		return
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return
+	}
+	for _, h := range handles {
+		if h != 0 {
+			_ = windows.SetSecurityInfo(h, windows.SE_KERNEL_OBJECT,
+				windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+				nil, nil, dacl, nil)
+		}
+	}
+}
+
+func (s *Spawner) start(job *Job, exe string, args []string, extraEnv []string, desktop string, extraFlags uint32, protectDACL bool) (uint32, error) {
+	cmdline := windows.ComposeCommandLine(append([]string{exe}, args...))
+	cl, err := windows.UTF16PtrFromString(cmdline)
+	if err != nil {
+		return 0, err
+	}
+	si := windows.StartupInfo{Desktop: windows.StringToUTF16Ptr(`winsta0\` + desktop)}
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi windows.ProcessInformation
+	flags := uint32(windows.CREATE_SUSPENDED|windows.CREATE_UNICODE_ENVIRONMENT) | extraFlags
+
+	var curDir *uint16
+	if filepath.IsAbs(exe) {
+		if dir := filepath.Dir(exe); dir != "" {
+			if fi, statErr := os.Stat(dir); statErr == nil && fi.IsDir() {
+				curDir, _ = windows.UTF16PtrFromString(dir)
+			}
+		}
+	}
+
+	if s.token == 0 {
+		var envPtr *uint16
+		if len(extraEnv) > 0 {
+			envBlock, err := buildEnvBlock(nil, append(os.Environ(), extraEnv...))
+			if err != nil {
+				return 0, err
+			}
+			envPtr = &envBlock[0]
+			defer clear(envBlock)
+		}
+		err = windows.CreateProcess(nil, cl, nil, nil, false, flags, envPtr, curDir, &si, &pi)
+	} else {
+		var env *uint16
+		if err := windows.CreateEnvironmentBlock(&env, s.token, false); err != nil {
+			return 0, fmt.Errorf("CreateEnvironmentBlock: %w", err)
+		}
+		defer windows.DestroyEnvironmentBlock(env)
+		envPtr := env
+		if len(extraEnv) > 0 {
+			envBlock, err := buildEnvBlock(env, extraEnv)
+			if err != nil {
+				return 0, err
+			}
+			envPtr = &envBlock[0]
+			defer clear(envBlock)
+		}
+		err = windows.CreateProcessAsUser(s.token, nil, cl, nil, nil, false, flags, envPtr, curDir, &si, &pi)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("create %s: %w", exe, err)
+	}
+	defer windows.CloseHandle(pi.Thread)
+	defer windows.CloseHandle(pi.Process)
+
+	if protectDACL && s.token != 0 {
+		protectProcessDACL(pi.Process, pi.Thread)
+	}
+
+	if job != nil {
+		if err := windows.AssignProcessToJobObject(job.h, pi.Process); err != nil {
+			windows.TerminateProcess(pi.Process, 1)
+			return 0, fmt.Errorf("assign to job: %w", err)
+		}
+	}
+	if _, err := windows.ResumeThread(pi.Thread); err != nil {
+		return 0, err
+	}
+	logf("spawned %s (PID %d) on desktop %s", exe, pi.ProcessId, desktop)
+	return pi.ProcessId, nil
+}
+
+func splitDomainUser(raw, defDomain string) (domain, user string) {
+	if i := strings.IndexByte(raw, '\\'); i >= 0 {
+		return raw[:i], raw[i+1:]
+	}
+	if i := strings.IndexByte(raw, '@'); i >= 0 {
+		return raw[i+1:], raw[:i]
+	}
+	if defDomain != "" {
+		return defDomain, raw
+	}
+	return ".", raw
+}
+
+const (
+	// Scoped permissions for user processes on WindowStation and Desktop objects:
+	// excludes WRITE_DAC, WRITE_OWNER, DELETE, and DESKTOP_SWITCHDESKTOP (0x0100).
+	winstaClientAccess  = windows.ACCESS_MASK(0x0002037F)
+	desktopClientAccess = windows.ACCESS_MASK(0x000200DF)
+)
+
+// StartAsUserNet launches exe on the given desktop running locally as the
+// generic kiosk user (for 0 ms startup and desktop access) while using the
+// logged-in nurse's credentials (LOGON32_LOGON_NEW_CREDENTIALS) for network
+// connections (SMB shares \\server\share).
+func (s *Spawner) StartAsUserNet(job *Job, exe string, args []string, desktop, defDomain, username, password string) (uint32, error) {
+	cmdline := windows.ComposeCommandLine(append([]string{exe}, args...))
+	cl, err := windows.UTF16PtrFromString(cmdline)
+	if err != nil {
+		return 0, err
+	}
+	domStr, usrStr := splitDomainUser(username, defDomain)
+	dom, err := windows.UTF16PtrFromString(domStr)
+	if err != nil {
+		return 0, err
+	}
+	usr, err := windows.UTF16PtrFromString(usrStr)
+	if err != nil {
+		return 0, err
+	}
+	pwdSlice, err := windows.UTF16FromString(password)
+	if err != nil {
+		return 0, err
+	}
+	defer clear(pwdSlice)
+	pwd := &pwdSlice[0]
+
+	si := windows.StartupInfo{Desktop: windows.StringToUTF16Ptr(`winsta0\` + desktop)}
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi windows.ProcessInformation
+	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_UNICODE_ENVIRONMENT)
+
+	if s.token == 0 {
+		// Debug mode (running in current user session without SE_ASSIGNPRIMARYTOKEN):
+		// Use CreateProcessWithLogonW + LOGON_NETCREDENTIALS_ONLY.
+		r, _, e := procCreateWithLogon.Call(
+			uintptr(unsafe.Pointer(usr)),
+			uintptr(unsafe.Pointer(dom)),
+			uintptr(unsafe.Pointer(pwd)),
+			logonNetCredentialsOnly,
+			0,
+			uintptr(unsafe.Pointer(cl)),
+			uintptr(flags),
+			0,
+			0,
+			uintptr(unsafe.Pointer(&si)),
+			uintptr(unsafe.Pointer(&pi)),
+		)
+		if r == 0 {
+			return 0, fmt.Errorf("CreateProcessWithLogonW(%s): %w", exe, e)
+		}
+	} else {
+		// Service mode (running as SYSTEM in Session 0):
+		// Impersonate the console kiosk user so LOGON32_LOGON_NEW_CREDENTIALS
+		// clones the kiosk user's local identity while attaching the nurse's
+		// network credentials in a dedicated Logon Session LUID.
+		netTok, err := s.newNetToken(usr, dom, pwd)
+		if err != nil {
+			return 0, err
+		}
+		defer netTok.Close()
+
+		var env *uint16
+		if err := windows.CreateEnvironmentBlock(&env, s.token, false); err != nil {
+			return 0, fmt.Errorf("CreateEnvironmentBlock: %w", err)
+		}
+		defer windows.DestroyEnvironmentBlock(env)
+
+		if err := windows.CreateProcessAsUser(netTok, nil, cl, nil, nil, false, flags, env, nil, &si, &pi); err != nil {
+			return 0, fmt.Errorf("CreateProcessAsUser(%s): %w", exe, err)
+		}
+	}
+	defer windows.CloseHandle(pi.Thread)
+	defer windows.CloseHandle(pi.Process)
+
+	if job != nil {
+		if err := windows.AssignProcessToJobObject(job.h, pi.Process); err != nil {
+			windows.TerminateProcess(pi.Process, 1)
+			return 0, fmt.Errorf("assign to job: %w", err)
+		}
+	}
+	if _, err := windows.ResumeThread(pi.Thread); err != nil {
+		return 0, err
+	}
+	logf("spawned %s (PID %d) on desktop %s", exe, pi.ProcessId, desktop)
+	return pi.ProcessId, nil
+}
+
+func (s *Spawner) newNetToken(usr, dom, pwd *uint16) (windows.Token, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if r, _, e := procImpersonate.Call(uintptr(s.token)); r == 0 {
+		return 0, fmt.Errorf("ImpersonateLoggedOnUser: %w", e)
+	}
+	var netTok windows.Token
+	r, _, logErr := procLogonUserW.Call(
+		uintptr(unsafe.Pointer(usr)),
+		uintptr(unsafe.Pointer(dom)),
+		uintptr(unsafe.Pointer(pwd)),
+		logon32LogonNewCredentials,
+		logon32ProviderWinNT50,
+		uintptr(unsafe.Pointer(&netTok)),
+	)
+	_ = windows.RevertToSelf()
+	if r == 0 {
+		return 0, fmt.Errorf("LogonUserW(NEW_CREDENTIALS): %w", logErr)
+	}
+
+	// Ensure the new token targets the interactive console session (Session 1).
+	var sid uint32
+	var retLen uint32
+	if err := windows.GetTokenInformation(s.token, windows.TokenSessionId, (*byte)(unsafe.Pointer(&sid)), 4, &retLen); err == nil {
+		_ = windows.SetTokenInformation(netTok, windows.TokenSessionId, (*byte)(unsafe.Pointer(&sid)), 4)
+	}
+	return netTok, nil
+}
+
+// ------------------------------------------------------------ Job membership
+
+type jobPidList struct {
+	Assigned uint32 // processes currently alive in the job
+	InList   uint32
+	Pids     [128]uintptr
+}
+
+const jobObjectBasicProcessIdList = 3
+
+// PIDs returns the processes currently alive in the job (children included).
+func (j *Job) PIDs() []uint32 {
+	if j == nil || j.h == 0 {
+		return nil
+	}
+	var l jobPidList
+	if err := windows.QueryInformationJobObject(j.h, jobObjectBasicProcessIdList,
+		uintptr(unsafe.Pointer(&l)), uint32(unsafe.Sizeof(l)), nil); err != nil {
+		// ERROR_MORE_DATA still fills the list; anything else: report nothing
+		if err != windows.ERROR_MORE_DATA {
+			return nil
+		}
+	}
+	out := make([]uint32, 0, l.InList)
+	for i := uint32(0); i < l.InList && i < uint32(len(l.Pids)); i++ {
+		out = append(out, uint32(l.Pids[i]))
+	}
+	return out
+}
+
+func (j *Job) Active() int { return len(j.PIDs()) }
+
+// ------------------------------------------------------------ AD LDAP lookup
+
+type secWinNTAuthIdentityW struct {
+	User           *uint16
+	UserLength     uint32
+	Domain         *uint16
+	DomainLength   uint32
+	Password       *uint16
+	PasswordLength uint32
+	Flags          uint32
+}
+
+// lookupADUser binds to the AD domain controller (e.g. azo.lan:389) and resolves:
+//   - samAccountName (e.g. "pietlamm")
+//   - entraUPN       (e.g. "Pieter-Jan.Lammertyn@azoudenaarde.be")
+//   - ehrUser        (value of ehrAttr such as extensionAttribute1, if configured)
+// regardless of whether loginInput is "pietlamm", "azo\pietlamm", "pietlamm@azo.lan",
+// or "Pieter-Jan.Lammertyn@azoudenaarde.be", and verifies the user's AD password.
+func lookupADUser(adDomain, loginInput, password, ehrAttr string) (samAccountName, entraUPN, ehrUser string, err error) {
+	if adDomain == "" || loginInput == "" || password == "" {
+		return "", "", "", errors.New("empty domain, user, or password")
+	}
+	host, _ := windows.UTF16PtrFromString(adDomain)
+	ld, _, _ := procLdapInitW.Call(uintptr(unsafe.Pointer(host)), 389)
+	if ld == 0 {
+		return "", "", "", fmt.Errorf("ldap_initW(%s) failed", adDomain)
+	}
+	defer procLdapUnbind.Call(ld)
+
+	const (
+		ldapOptProtocolVersion = 0x11
+		ldapOptTimelimit       = 0x04
+		ldapOptSign            = 0x95
+		ldapOptEncrypt         = 0x96
+		ldapVersion3           = 3
+		ldapAuthNegotiate      = 0x0486
+		secWinNTUnicode        = 0x2
+		ldapScopeSubtree       = 2
+	)
+	ver := uint32(ldapVersion3)
+	procLdapSetOptionW.Call(ld, ldapOptProtocolVersion, uintptr(unsafe.Pointer(&ver)))
+	timeoutSec := uint32(5)
+	procLdapSetOptionW.Call(ld, ldapOptTimelimit, uintptr(unsafe.Pointer(&timeoutSec)))
+	on := uint32(1)
+	if rc, _, _ := procLdapSetOptionW.Call(ld, ldapOptSign, uintptr(unsafe.Pointer(&on))); rc != 0 {
+		return "", "", "", fmt.Errorf("ldap_set_option(SIGN) failed (rc=%d)", rc)
+	}
+	if rc, _, _ := procLdapSetOptionW.Call(ld, ldapOptEncrypt, uintptr(unsafe.Pointer(&on))); rc != 0 {
+		return "", "", "", fmt.Errorf("ldap_set_option(ENCRYPT) failed (rc=%d)", rc)
+	}
+
+	bindAsUser := func(sam, dom, pw string) error {
+		u16, _ := windows.UTF16FromString(sam)
+		d16, _ := windows.UTF16FromString(dom)
+		p16, _ := windows.UTF16FromString(pw)
+		defer clear(p16)
+		ident := secWinNTAuthIdentityW{
+			User:           &u16[0],
+			UserLength:     uint32(len(u16) - 1),
+			Domain:         &d16[0],
+			DomainLength:   uint32(len(d16) - 1),
+			Password:       &p16[0],
+			PasswordLength: uint32(len(p16) - 1),
+			Flags:          secWinNTUnicode,
+		}
+		if rc, _, _ := procLdapBindSW.Call(ld, 0, uintptr(unsafe.Pointer(&ident)), ldapAuthNegotiate); rc != 0 {
+			return fmt.Errorf("AD bind failed for %s\\%s (ldap rc=%d)", dom, sam, rc)
+		}
+		return nil
+	}
+
+	raw := strings.TrimSpace(loginInput)
+	isExternalUPN := false
+	searchKey := raw
+	if i := strings.IndexByte(raw, '\\'); i >= 0 {
+		searchKey = raw[i+1:]
+	} else if i := strings.IndexByte(raw, '@'); i >= 0 {
+		if strings.EqualFold(raw[i+1:], adDomain) {
+			searchKey = raw[:i]
+		} else {
+			isExternalUPN = true
+		}
+	}
+
+	if !isExternalUPN {
+		if err := bindAsUser(searchKey, adDomain, password); err != nil {
+			return "", "", "", err
+		}
+	} else {
+		// User entered Entra UPN (e.g. Pieter-Jan.Lammertyn@azoudenaarde.be):
+		// First bind using machine account (or UPN) to look up their sAMAccountName in AD.
+		if rc, _, _ := procLdapBindSW.Call(ld, 0, 0, ldapAuthNegotiate); rc != 0 {
+			if err := bindAsUser(raw, "", password); err != nil {
+				return "", "", "", err
+			}
+		}
+	}
+
+	// Build base DN from domain (e.g. "azo.lan" -> "DC=azo,DC=lan")
+	parts := strings.Split(adDomain, ".")
+	dnParts := make([]string, 0, len(parts))
+	for _, pt := range parts {
+		if pt != "" {
+			dnParts = append(dnParts, "DC="+pt)
+		}
+	}
+	baseDN, _ := windows.UTF16PtrFromString(strings.Join(dnParts, ","))
+	esc := ldapEscape(searchKey)
+	filterStr := fmt.Sprintf("(&(objectCategory=person)(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(|(sAMAccountName=%s)(mail=%s)(userPrincipalName=%s)))", esc, esc, esc)
+	filter, _ := windows.UTF16PtrFromString(filterStr)
+
+	attrSAM, _ := windows.UTF16PtrFromString("sAMAccountName")
+	attrMail, _ := windows.UTF16PtrFromString("mail")
+	attrUPN, _ := windows.UTF16PtrFromString("userPrincipalName")
+	var attrEHR *uint16
+	attrs := []*uint16{attrSAM, attrMail, attrUPN}
+	ea := strings.TrimSpace(ehrAttr)
+	if ea != "" && !strings.EqualFold(ea, "sAMAccountName") {
+		attrEHR, _ = windows.UTF16PtrFromString(ea)
+		attrs = append(attrs, attrEHR)
+	}
+	attrs = append(attrs, nil)
+
+	var msg uintptr
+	rc, _, _ := procLdapSearchSW.Call(
+		ld,
+		uintptr(unsafe.Pointer(baseDN)),
+		ldapScopeSubtree,
+		uintptr(unsafe.Pointer(filter)),
+		uintptr(unsafe.Pointer(&attrs[0])),
+		0,
+		uintptr(unsafe.Pointer(&msg)),
+	)
+	if msg != 0 {
+		defer procLdapMsgFree.Call(msg)
+	}
+	if rc != 0 || msg == 0 {
+		return "", "", "", fmt.Errorf("ldap_search_sW rc=%d", rc)
+	}
+	entry, _, _ := procLdapFirstEntry.Call(ld, msg)
+	if entry == 0 {
+		return "", "", "", fmt.Errorf("AD user not found in %s", adDomain)
+	}
+
+	sam := ldapAttrValue(ld, entry, attrSAM)
+	if sam == "" && !isExternalUPN {
+		sam = searchKey
+	}
+	if sam == "" {
+		return "", "", "", errors.New("AD user has empty sAMAccountName")
+	}
+	mail := ldapAttrValue(ld, entry, attrMail)
+	upn := ldapAttrValue(ld, entry, attrUPN)
+	if attrEHR != nil {
+		ehrUser = strings.TrimSpace(ldapAttrValue(ld, entry, attrEHR))
+	} else {
+		ehrUser = sam
+	}
+
+	// If user entered an external UPN, verify their AD password now using their resolved sAMAccountName.
+	if isExternalUPN {
+		if err := bindAsUser(sam, adDomain, password); err != nil {
+			return "", "", "", err
+		}
+	}
+
+	// Prefer mail if userPrincipalName in AD is still @azo.lan
+	if mail != "" && (upn == "" || strings.HasSuffix(strings.ToLower(upn), "@"+strings.ToLower(adDomain))) {
+		return sam, mail, ehrUser, nil
+	}
+	if upn != "" {
+		return sam, upn, ehrUser, nil
+	}
+	if mail != "" {
+		return sam, mail, ehrUser, nil
+	}
+	if isExternalUPN {
+		return sam, raw, ehrUser, nil
+	}
+	return "", "", "", fmt.Errorf("no mail or userPrincipalName on AD user %s", sam)
+}
+
+func ldapAttrValue(ld, entry uintptr, attr *uint16) string {
+	vals, _, _ := procLdapGetValuesW.Call(ld, entry, uintptr(unsafe.Pointer(attr)))
+	if vals == 0 {
+		return ""
+	}
+	defer procLdapValueFreeW.Call(vals)
+	var valsPtr **uint16
+	*(*uintptr)(unsafe.Pointer(&valsPtr)) = vals
+	if valsPtr == nil || *valsPtr == nil {
+		return ""
+	}
+	return windows.UTF16PtrToString(*valsPtr)
+}
+
+func ldapEscape(s string) string {
+	replacer := strings.NewReplacer(`\`, `\5c`, `*`, `\2a`, `(`, `\28`, `)`, `\29`, "\x00", `\00`)
+	return replacer.Replace(s)
+}

@@ -1,0 +1,12 @@
+{
+  "recommendations": [
+    "golang.go",
+    "runem.lit-plugin",
+    "tamasfe.even-better-toml",
+    "ms-vscode.powershell",
+    "gitlab.gitlab-workflow",
+    "mikestead.dotenv",
+    "bierner.markdown-mermaid",
+    "google.google-antigravity"
+  ]
+}
