@@ -519,15 +519,17 @@ func (m *Machine) resetBackground(reason string) {
 }
 
 func (m *Machine) drainEvents() {
+	var keep []event
 	for {
 		select {
 		case e := <-m.ev:
 			if e.kind == "session" {
-				// Re-queue session change events so they aren't lost
-				m.Post(e)
-				return
+				keep = append(keep, e)
 			}
 		default:
+			for _, e := range keep {
+				m.Post(e)
+			}
 			return
 		}
 	}

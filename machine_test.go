@@ -153,6 +153,9 @@ func TestDrainEventsPreservesSession(t *testing.T) {
 	if got.kind != "session" || got.et != 5 {
 		t.Fatalf("expected preserved session event, got %#v", got)
 	}
+	if len(ev) != 0 {
+		t.Fatalf("expected all non-session events to be drained, %d left", len(ev))
+	}
 }
 
 func TestWipeChildren(t *testing.T) {
