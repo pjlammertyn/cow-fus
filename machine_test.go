@@ -212,9 +212,12 @@ func TestLockClearsOwnerPass(t *testing.T) {
 	ev := make(chan event, 4)
 	h := newHub()
 	p := newIdP(Config{Addr: "127.0.0.1:8765"}, h, ev)
-	m := &Machine{cfg: Config{Addr: "127.0.0.1:8765"}, sp: &Spawner{debug: true}, hub: h, idp: p, ev: ev, ownerPass: "supersecret"}
+	m := &Machine{cfg: Config{Addr: "127.0.0.1:8765"}, hub: h, idp: p, ev: ev, ownerPass: "supersecret"}
 	m.lock("test")
 	if m.ownerPass != "" {
 		t.Fatal("lock() did not clear m.ownerPass")
+	}
+	if m.st != stLocked {
+		t.Fatalf("state = %v, want LOCKED", m.st)
 	}
 }

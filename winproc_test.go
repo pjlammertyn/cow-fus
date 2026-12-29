@@ -46,6 +46,19 @@ func TestBuildEnvBlock(t *testing.T) {
 		}
 	})
 
+	t.Run("empty base block", func(t *testing.T) {
+		base := []uint16{0, 0}
+		got, err := buildEnvBlock(&base[0], []string{"ONLY=1"})
+		if err != nil {
+			t.Fatalf("buildEnvBlock: %v", err)
+		}
+		want, _ := windows.UTF16FromString("ONLY=1")
+		want = append(want, 0)
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
 	t.Run("NUL byte in extra var returns error", func(t *testing.T) {
 		if _, err := buildEnvBlock(nil, []string{"BAD=\x00val"}); err == nil {
 			t.Fatal("expected error for embedded NUL byte")

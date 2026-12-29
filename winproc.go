@@ -139,12 +139,15 @@ func buildEnvBlock(base *uint16, extra []string) ([]uint16, error) {
 	var out []uint16
 	if base != nil {
 		const maxEnvUnits = 32768
-		p := unsafe.Slice(base, maxEnvUnits)
-		for i := 0; i < len(p)-1; i++ {
-			if p[i] == 0 && p[i+1] == 0 {
-				out = append(out, p[:i+1]...)
+		ptr := unsafe.Pointer(base)
+		var prev uint16
+		for i := 0; i < maxEnvUnits; i++ {
+			cur := *(*uint16)(unsafe.Add(ptr, uintptr(i)*unsafe.Sizeof(uint16(0))))
+			if (i == 0 && cur == 0) || (i > 0 && prev == 0 && cur == 0) {
 				break
 			}
+			out = append(out, cur)
+			prev = cur
 		}
 	}
 	for _, kv := range extra {

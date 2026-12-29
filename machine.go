@@ -552,6 +552,9 @@ func (m *Machine) shutdown() {
 // screen-saver/inactivity lock remain permanently disabled while cow-fus is running so
 // users never hit the Windows KioskUser unlock screen (Win+L instead triggers cow-fus lock).
 func (m *Machine) setSystemKioskPolicies(blocked bool) {
+	if m.sp == nil {
+		return
+	}
 	applyPolicies := func(root registry.Key, prefix string) {
 		kSystem, _, err := registry.CreateKey(root,
 			prefix+`Software\Microsoft\Windows\CurrentVersion\Policies\System`,
@@ -642,6 +645,9 @@ func (m *Machine) setSystemKioskPolicies(blocked bool) {
 }
 
 func (m *Machine) clearSystemKioskPolicies() {
+	if m.sp == nil {
+		return
+	}
 	clearPolicies := func(root registry.Key, prefix string) {
 		if kSystem, _, err := registry.CreateKey(root,
 			prefix+`Software\Microsoft\Windows\CurrentVersion\Policies\System`, registry.SET_VALUE); err == nil {
@@ -700,6 +706,9 @@ func (m *Machine) hubSwitch(desktop string) {
 }
 
 func (m *Machine) showLogin() {
+	if m.sp == nil {
+		return
+	}
 	flow := randHex(8)
 	claim := m.idp.SetFlow(flow)
 	loginURL := m.url("/authorize?claim=" + claim)
