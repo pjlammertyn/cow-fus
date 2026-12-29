@@ -116,6 +116,13 @@ func TestSystem32Exe(t *testing.T) {
 	}
 }
 
+func TestWindowsExe(t *testing.T) {
+	got := windowsExe("explorer.exe")
+	if !strings.HasSuffix(strings.ToLower(got), "explorer.exe") {
+		t.Fatalf("windowsExe(explorer.exe) = %q", got)
+	}
+}
+
 func TestProtectedProcessSDDLValid(t *testing.T) {
 	sd, err := windows.SecurityDescriptorFromString(protectedProcessSDDL)
 	if err != nil {

@@ -3,12 +3,14 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -287,11 +289,10 @@ func (s *Spawner) start(job *Job, exe string, args []string, extraEnv []string, 
 		if protectDACL {
 			dupTok, err := duplicateTokenWithProtectedDefaultDACL(s.token)
 			if err != nil {
-				logf("warning: failed to restrict helper TokenDefaultDacl: %v", err)
-			} else {
-				defer dupTok.Close()
-				tok = dupTok
+				return 0, fmt.Errorf("restrict helper TokenDefaultDacl: %w", err)
 			}
+			defer dupTok.Close()
+			tok = dupTok
 		}
 		err = windows.CreateProcessAsUser(tok, nil, cl, nil, nil, false, flags, envPtr, curDir, &si, &pi)
 	}
@@ -323,6 +324,195 @@ func system32Exe(name string) string {
 		return filepath.Join(sysDir, name)
 	}
 	return filepath.Join(`C:\Windows\System32`, name)
+}
+
+func windowsExe(name string) string {
+	if winDir, err := windows.GetWindowsDirectory(); err == nil && winDir != "" {
+		return filepath.Join(winDir, name)
+	}
+	return filepath.Join(`C:\Windows`, name)
+}
+
+// RunHiddenWithPipes runs a short-lived child process under the normal s.token
+// (no restricted TokenDefaultDacl, no helper IPC token, no CowLock handle) inside
+// a dedicated Job Object, passing stdinData via an anonymous pipe and capturing up
+// to 4096 bytes of combined stdout/stderr while draining the rest until EOF.
+func (s *Spawner) RunHiddenWithPipes(exe string, args []string, desktop string, stdinData []byte, timeout time.Duration) (string, error) {
+	job, err := NewJob()
+	if err != nil {
+		return "", fmt.Errorf("create worker job: %w", err)
+	}
+	defer job.Kill()
+
+	sa := windows.SecurityAttributes{
+		Length:        uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
+		InheritHandle: 1,
+	}
+	var stdinRead, stdinWrite, outRead, outWrite windows.Handle
+	closeIfOpen := func(h *windows.Handle) {
+		if *h != 0 {
+			_ = windows.CloseHandle(*h)
+			*h = 0
+		}
+	}
+	defer closeIfOpen(&stdinRead)
+	defer closeIfOpen(&stdinWrite)
+	defer closeIfOpen(&outRead)
+	defer closeIfOpen(&outWrite)
+
+	if err := windows.CreatePipe(&stdinRead, &stdinWrite, &sa, 0); err != nil {
+		return "", fmt.Errorf("CreatePipe stdin: %w", err)
+	}
+	if err := windows.SetHandleInformation(stdinWrite, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
+		return "", fmt.Errorf("SetHandleInformation stdinWrite: %w", err)
+	}
+	if err := windows.CreatePipe(&outRead, &outWrite, &sa, 0); err != nil {
+		return "", fmt.Errorf("CreatePipe output: %w", err)
+	}
+	if err := windows.SetHandleInformation(outRead, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
+		return "", fmt.Errorf("SetHandleInformation outRead: %w", err)
+	}
+
+	attrList, err := windows.NewProcThreadAttributeList(1)
+	if err != nil {
+		return "", fmt.Errorf("NewProcThreadAttributeList: %w", err)
+	}
+	defer attrList.Delete()
+
+	inheritHandles := [2]windows.Handle{stdinRead, outWrite}
+	if err := attrList.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&inheritHandles[0]), unsafe.Sizeof(inheritHandles)); err != nil {
+		return "", fmt.Errorf("Update(HANDLE_LIST): %w", err)
+	}
+
+	cmdline := windows.ComposeCommandLine(append([]string{exe}, args...))
+	cl, err := windows.UTF16PtrFromString(cmdline)
+	if err != nil {
+		return "", err
+	}
+	var curDir *uint16
+	if filepath.IsAbs(exe) {
+		if dir := filepath.Dir(exe); dir != "" {
+			if fi, statErr := os.Stat(dir); statErr == nil && fi.IsDir() {
+				curDir, _ = windows.UTF16PtrFromString(dir)
+			}
+		}
+	}
+
+	var si windows.StartupInfoEx
+	si.Cb = uint32(unsafe.Sizeof(si))
+	si.Desktop = windows.StringToUTF16Ptr(`winsta0\` + desktop)
+	si.Flags = windows.STARTF_USESTDHANDLES
+	si.StdInput = stdinRead
+	si.StdOutput = outWrite
+	si.StdErr = outWrite
+	si.ProcThreadAttributeList = attrList.List()
+
+	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_NO_WINDOW | windows.EXTENDED_STARTUPINFO_PRESENT)
+	var pi windows.ProcessInformation
+	if s.token == 0 {
+		err = windows.CreateProcess(nil, cl, nil, nil, true, flags, nil, curDir, &si.StartupInfo, &pi)
+	} else {
+		var env *uint16
+		if envErr := windows.CreateEnvironmentBlock(&env, s.token, false); envErr != nil {
+			return "", fmt.Errorf("CreateEnvironmentBlock: %w", envErr)
+		}
+		defer windows.DestroyEnvironmentBlock(env)
+		err = windows.CreateProcessAsUser(s.token, nil, cl, nil, nil, true, flags, env, curDir, &si.StartupInfo, &pi)
+	}
+	runtime.KeepAlive(&inheritHandles)
+	if err != nil {
+		return "", fmt.Errorf("create worker %s: %w", exe, err)
+	}
+	defer windows.CloseHandle(pi.Thread)
+	defer windows.CloseHandle(pi.Process)
+
+	// Close parent copies of child-inherited pipe ends so EOF propagates cleanly.
+	closeIfOpen(&stdinRead)
+	closeIfOpen(&outWrite)
+
+	if err := windows.AssignProcessToJobObject(job.h, pi.Process); err != nil {
+		_ = windows.TerminateProcess(pi.Process, 1)
+		return "", fmt.Errorf("assign worker to job: %w", err)
+	}
+	if _, err := windows.ResumeThread(pi.Thread); err != nil {
+		_ = windows.TerminateProcess(pi.Process, 1)
+		return "", fmt.Errorf("resume worker: %w", err)
+	}
+
+	// Write stdin payload and close stdinWrite to send EOF.
+	writeHandle := stdinWrite
+	stdinWrite = 0
+	go func() {
+		defer windows.CloseHandle(writeHandle)
+		off := 0
+		for off < len(stdinData) {
+			var n uint32
+			if err := windows.WriteFile(writeHandle, stdinData[off:], &n, nil); err != nil || n == 0 {
+				return
+			}
+			off += int(n)
+		}
+	}()
+
+	// Drain stdout/stderr until EOF, retaining only the first 4096 bytes.
+	readHandle := outRead
+	outRead = 0
+	outDone := make(chan string, 1)
+	go func() {
+		defer windows.CloseHandle(readHandle)
+		const maxCapture = 4096
+		var buf bytes.Buffer
+		var chunk [1024]byte
+		for {
+			var n uint32
+			err := windows.ReadFile(readHandle, chunk[:], &n, nil)
+			if n > 0 && buf.Len() < maxCapture {
+				rem := maxCapture - buf.Len()
+				if int(n) < rem {
+					rem = int(n)
+				}
+				buf.Write(chunk[:rem])
+			}
+			if err != nil || n == 0 {
+				break
+			}
+		}
+		outDone <- strings.TrimSpace(buf.String())
+	}()
+
+	waitMs := uint32(timeout / time.Millisecond)
+	if waitMs < 1000 {
+		waitMs = 1000
+	}
+	ev, waitErr := windows.WaitForSingleObject(pi.Process, waitMs)
+	if waitErr != nil {
+		job.Kill()
+		out := <-outDone
+		return out, fmt.Errorf("wait worker: %w", waitErr)
+	}
+	if ev == uint32(windows.WAIT_TIMEOUT) {
+		job.Kill()
+		out := <-outDone
+		return out, fmt.Errorf("worker timed out after %s", timeout)
+	}
+	var exitCode uint32
+	codeErr := windows.GetExitCodeProcess(pi.Process, &exitCode)
+	job.Kill()
+	out := <-outDone
+	if codeErr != nil {
+		return out, fmt.Errorf("worker exit code: %w", codeErr)
+	}
+	if exitCode != 0 {
+		snippet := out
+		if len(snippet) > 256 {
+			snippet = snippet[:256]
+		}
+		if snippet != "" {
+			return out, fmt.Errorf("worker exited %d: %s", exitCode, snippet)
+		}
+		return out, fmt.Errorf("worker exited %d", exitCode)
+	}
+	return out, nil
 }
 
 func splitDomainUser(raw, defDomain string) (domain, user string) {

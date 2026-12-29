@@ -96,36 +96,19 @@ func randHex(n int) string {
 // ---------------------------------------------------------------- helper hub
 
 type helperCmd struct {
-	ID           string   `json:"id"`
-	SentAt       int64    `json:"sent_at,omitempty"`
-	Cmd          string   `json:"cmd"`               // "switch" | "closeapp" | "closeotherapps" | "openexplorer" | "mapdrives" | "unmapdrives" | "ehrlogin" | "ehrlogout"
-	Desktop      string   `json:"desktop,omitempty"` // "lock" | "default"
-	PIDs         []uint32 `json:"pids,omitempty"`
-	KeepApp      string   `json:"keep_app,omitempty"`
-	KeepTitle    string   `json:"keep_title,omitempty"`
-	GraceMs      int      `json:"grace_ms,omitempty"`
-	Domain       string   `json:"domain,omitempty"`
-	Username     string   `json:"username,omitempty"`
-	Password     string   `json:"password,omitempty"`
-	Share        string   `json:"share,omitempty"`
-	Shared       string   `json:"shared,omitempty"`
-	Personal     string   `json:"personal,omitempty"`
-	EHRType        string   `json:"ehr_type,omitempty"`
-	WindowTitle    string   `json:"window_title,omitempty"`
-	WindowClass    string   `json:"window_class,omitempty"`
-	LoginDialog    string   `json:"login_dialog,omitempty"`
-	UserField      string   `json:"user_field,omitempty"`
-	UserID         string   `json:"user_id,omitempty"`
-	PassField      string   `json:"pass_field,omitempty"`
-	PassID         string   `json:"pass_id,omitempty"`
-	OKButton       string   `json:"ok_button,omitempty"`
-	OKID           string   `json:"ok_id,omitempty"`
-	LogoutButton   string   `json:"logout_button,omitempty"`
-	LogoutID       string   `json:"logout_id,omitempty"`
-	LogoutShortcut string   `json:"logout_shortcut,omitempty"`
-	LogoutURL      string   `json:"logout_url,omitempty"`
-	JABDLL         string   `json:"jab_dll,omitempty"`
-	TimeoutMs      int      `json:"timeout_ms,omitempty"`
+	ID        string   `json:"id"`
+	SentAt    int64    `json:"sent_at,omitempty"`
+	Cmd       string   `json:"cmd"`               // "switch" | "closeapp" | "closeotherapps" | "mapdrives" | "unmapdrives"
+	Desktop   string   `json:"desktop,omitempty"` // "lock" | "default"
+	PIDs      []uint32 `json:"pids,omitempty"`
+	KeepApp   string   `json:"keep_app,omitempty"`
+	KeepTitle string   `json:"keep_title,omitempty"`
+	GraceMs   int      `json:"grace_ms,omitempty"`
+	Domain    string   `json:"domain,omitempty"`
+	Username  string   `json:"username,omitempty"`
+	Password  string   `json:"password,omitempty"`
+	Shared    string   `json:"shared,omitempty"`
+	Personal  string   `json:"personal,omitempty"`
 }
 
 type hub struct {

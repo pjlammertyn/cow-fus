@@ -39,6 +39,7 @@ func usage() {
   cow-fus.exe uninstall                           remove the service
   cow-fus.exe service    [-config cow-fus.toml]   (started by the SCM, not by hand)
   cow-fus.exe helper     [flags]                  (started by the launcher, not by hand)
+  cow-fus.exe ehr-worker                          (started by the launcher, not by hand)
 `)
 	os.Exit(2)
 }
@@ -533,6 +534,8 @@ func main() {
 		}
 	case "helper":
 		runHelper(rest)
+	case "ehr-worker":
+		runEHRWorker(rest)
 	case "install":
 		install(rest)
 	case "uninstall":

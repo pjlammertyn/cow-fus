@@ -10,7 +10,8 @@
     4. Stops any existing cow-fus service and processes.
     5. Copies cow-fus.exe and cow-fus.toml to the remote computer.
     6. Configures Windows Autologon (LSA DefaultPassword + Winlogon) for the specified AD user.
-    7. Configures folder permissions and installs/starts the cow-fus service.
+    7. Provisions an isolated lock-screen local user (CowLockUI) by default (skip with -SkipLockUserIsolation).
+    8. Configures folder permissions and installs/starts the cow-fus service.
 
 .EXAMPLE
     # Deploy latest GitHub release using AD user AZO\cow-user (prompts securely for password)
@@ -40,6 +41,7 @@ param(
     [string]$ExpectedSignerSubject = "",
     [string]$ExpectedSignerThumbprint = "",
     [switch]$IsolateLockUser,
+    [switch]$SkipLockUserIsolation,
     [string]$LockUser = "CowLockUI",
     [ValidateSet("None", "AuditOnly", "Enforce")]
     [string]$AppLockerMode = "None",
@@ -185,7 +187,12 @@ if ($RequireSignature -or -not [string]::IsNullOrWhiteSpace($ExpectedSignerSubje
     Write-Host "Authenticode signature valid ($($sig.SignerCertificate.Thumbprint))." -ForegroundColor Green
 }
 
-if ($IsolateLockUser -and ([string]::IsNullOrWhiteSpace($LockUser) -or ($LockUser -in @(".", "..")) -or ($LockUser -notmatch '^[a-zA-Z0-9._-]+$'))) {
+if ($IsolateLockUser -and $SkipLockUserIsolation) {
+    throw "Cannot specify both -IsolateLockUser and -SkipLockUserIsolation."
+}
+$enableLockUserIsolation = -not $SkipLockUserIsolation
+
+if ($enableLockUserIsolation -and ([string]::IsNullOrWhiteSpace($LockUser) -or ($LockUser -in @(".", "..")) -or ($LockUser -notmatch '^[a-zA-Z0-9._-]+$'))) {
     throw "Invalid LockUser '$LockUser': only alphanumeric, '.', '_', and '-' characters (not '.' or '..') are allowed."
 }
 $TomlContent = Get-Content -Path $ConfigPath -Raw -Encoding UTF8
@@ -529,7 +536,7 @@ public static class Win32LsaAutologonSecure {
         }
 
         # 4. Configure permissions and ensure clean shell environment
-        if ($IsolateLockUser) {
+        if ($enableLockUserIsolation) {
             Write-Host "[$Target] Provisioning isolated lock-screen user '$LockUser'..." -ForegroundColor Cyan
             Invoke-Command -Session $Session -ArgumentList $LockUser -ScriptBlock {
                 param($lu)

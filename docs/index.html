@@ -323,7 +323,7 @@ desfire_key   = "" # Supply via SecureString prompt at deploy time</code></pre>
 
           <li class="step">
             <h3>Deploy remotely over WinRM HTTPS</h3>
-            <p>Downloads and SHA256-verifies the latest GitHub release automatically (no Go or Node.js toolchain needed on the admin host). Supports <code>-Version</code>, <code>-ExpectedSha256</code>, <code>-RequireSignature</code>, <code>-IsolateLockUser</code>, <code>-AppLockerMode AuditOnly|Enforce</code>, <code>-ExePath</code>, and <code>-LocalBuild</code>.</p>
+            <p>Downloads and SHA256-verifies the latest GitHub release and provisions an isolated <code>CowLockUI</code> lock-screen user by default (no Go or Node.js toolchain needed on the admin host). Supports <code>-Version</code>, <code>-ExpectedSha256</code>, <code>-RequireSignature</code>, <code>-SkipLockUserIsolation</code>, <code>-AppLockerMode AuditOnly|Enforce</code>, <code>-ExePath</code>, and <code>-LocalBuild</code>.</p>
             <div class="copyable">
               <span class="copy">
                 <button type="button" class="copy-button" command="--copy" commandfor="cmd-deploy" aria-label="Copy remote deploy PowerShell command">

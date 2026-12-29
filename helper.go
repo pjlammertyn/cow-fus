@@ -22,8 +22,6 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
-
-	"cow-fus/internal/ehr"
 )
 
 var (
@@ -580,8 +578,6 @@ func runHelper(args []string) {
 	// Clean up any stale mapped drives and Explorer windows from previous sessions
 	unmapUserDrives()
 
-	ehrClient := ehr.NewClient()
-
 	client := &http.Client{Timeout: 20 * time.Second}
 	call := func(method, path string) (*http.Response, error) {
 		req, _ := http.NewRequest(method, *server+path, nil)
@@ -706,52 +702,6 @@ func runHelper(args []string) {
 			mapUserDrives(c.Domain, c.Username, c.Password, c.Shared, c.Personal)
 		case "unmapdrives":
 			unmapUserDrives()
-		case "openexplorer":
-			go spawnNativeExplorer(c.Share)
-		case "ehrlogin":
-			ecfg := ehr.Config{
-				Type:           c.EHRType,
-				DLLPath:        c.JABDLL,
-				WindowTitle:    c.WindowTitle,
-				WindowClass:    c.WindowClass,
-				LoginDialog:    c.LoginDialog,
-				UserField:      c.UserField,
-				UserID:         c.UserID,
-				PassField:      c.PassField,
-				PassID:         c.PassID,
-				OKButton:       c.OKButton,
-				OKID:           c.OKID,
-				LogoutButton:   c.LogoutButton,
-				LogoutID:       c.LogoutID,
-				LogoutShortcut: c.LogoutShortcut,
-				LogoutURL:      c.LogoutURL,
-				AllowedPIDs:    c.PIDs,
-			}
-			timeout := time.Duration(c.TimeoutMs) * time.Millisecond
-			if err := ehrClient.Login(ds.def, ecfg, c.Username, c.Password, timeout); err != nil {
-				cmdErr = err
-				log.Printf("helper: ehrlogin failed: %v", err)
-			}
-		case "ehrlogout":
-			ecfg := ehr.Config{
-				Type:           c.EHRType,
-				DLLPath:        c.JABDLL,
-				WindowTitle:    c.WindowTitle,
-				WindowClass:    c.WindowClass,
-				LoginDialog:    c.LoginDialog,
-				PassField:      c.PassField,
-				PassID:         c.PassID,
-				LogoutButton:   c.LogoutButton,
-				LogoutID:       c.LogoutID,
-				LogoutShortcut: c.LogoutShortcut,
-				LogoutURL:      c.LogoutURL,
-				AllowedPIDs:    c.PIDs,
-			}
-			timeout := time.Duration(c.TimeoutMs) * time.Millisecond
-			if err := ehrClient.Logout(ds.def, ecfg, timeout); err != nil {
-				cmdErr = err
-				log.Printf("helper: ehrlogout failed: %v", err)
-			}
 		}
 		ackURL := "/helper/ack?id=" + url.QueryEscape(c.ID)
 		if cmdErr != nil {
@@ -1260,40 +1210,4 @@ func closeExplorerWindows() {
 		time.Sleep(350 * time.Millisecond)
 		log.Printf("helper: closed %d Explorer window(s)", len(hwnds))
 	}
-}
-
-func spawnNativeExplorer(share string) {
-	if share == "" {
-		share = `::{20D04FE0-3AEA-1069-A2D8-08002B30309D}`
-	}
-	targetExe := `C:\Windows\explorer.exe`
-	cmdline := windows.ComposeCommandLine([]string{targetExe, share})
-	cl, err := windows.UTF16PtrFromString(cmdline)
-	if err != nil {
-		log.Printf("helper: spawnNativeExplorer cmdline: %v", err)
-		return
-	}
-	si := windows.StartupInfo{Desktop: windows.StringToUTF16Ptr(`winsta0\Default`)}
-	si.Cb = uint32(unsafe.Sizeof(si))
-	var pi windows.ProcessInformation
-
-	err = windows.CreateProcess(
-		nil,
-		cl,
-		nil,
-		nil,
-		false,
-		0,
-		nil,
-		nil,
-		&si,
-		&pi,
-	)
-	if err != nil {
-		log.Printf("helper: CreateProcess explorer.exe: %v", err)
-		return
-	}
-	windows.CloseHandle(pi.Thread)
-	windows.CloseHandle(pi.Process)
-	log.Printf("helper: successfully launched Explorer (PID %d) for %s", pi.ProcessId, share)
 }

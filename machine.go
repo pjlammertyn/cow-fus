@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"html"
@@ -857,6 +858,22 @@ func (m *Machine) ehrUsername() string {
 	return m.adUsername()
 }
 
+func (m *Machine) runEHRWorker(req ehrWorkerRequest, waitTimeout time.Duration) error {
+	if m.exe == "" || m.sp == nil {
+		return fmt.Errorf("ehr-worker unavailable (missing exe or spawner)")
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	defer clear(payload)
+	out, err := m.sp.RunHiddenWithPipes(m.exe, []string{"ehr-worker"}, "Default", payload, waitTimeout)
+	if err != nil && out != "" {
+		logf("EHR SSO worker output: %s", out)
+	}
+	return err
+}
+
 func (m *Machine) ehrLogin(user, pass string) {
 	if !m.cfg.SSOEHR || user == "" || pass == "" {
 		return
@@ -866,30 +883,17 @@ func (m *Machine) ehrLogin(user, pass string) {
 		logf("EHR SSO: skipping login (no tracked EHR app PIDs)")
 		return
 	}
-	cmd := helperCmd{
-		Cmd:            "ehrlogin",
-		PIDs:           pids,
-		Username:       user,
-		Password:       pass,
-		EHRType:        m.cfg.EHR.Type,
-		WindowTitle:    m.cfg.EHR.WindowTitle,
-		WindowClass:    m.cfg.EHR.WindowClass,
-		LoginDialog:    m.cfg.EHR.LoginDialog,
-		UserField:      m.cfg.EHR.UserField,
-		UserID:         m.cfg.EHR.UserID,
-		PassField:      m.cfg.EHR.PassField,
-		PassID:         m.cfg.EHR.PassID,
-		OKButton:       m.cfg.EHR.OKButton,
-		OKID:           m.cfg.EHR.OKID,
-		LogoutButton:   m.cfg.EHR.LogoutButton,
-		LogoutID:       m.cfg.EHR.LogoutID,
-		LogoutShortcut: m.cfg.EHR.LogoutShortcut,
-		LogoutURL:      m.cfg.EHR.LogoutURL,
-		JABDLL:         m.cfg.EHR.DLLPath,
-		TimeoutMs:      30000,
+	ecfg := m.cfg.EHR
+	ecfg.AllowedPIDs = pids
+	req := ehrWorkerRequest{
+		Action:    "login",
+		Config:    ecfg,
+		Username:  user,
+		Password:  pass,
+		TimeoutMs: 30000,
 	}
 	logf("EHR SSO: requesting login for %q", user)
-	if err := m.hub.Send(cmd, 45*time.Second); err != nil {
+	if err := m.runEHRWorker(req, 45*time.Second); err != nil {
 		logf("EHR SSO login error: %v", err)
 	}
 }
@@ -898,24 +902,15 @@ func (m *Machine) ehrLogout() error {
 	if !m.cfg.SSOEHR {
 		return nil
 	}
-	cmd := helperCmd{
-		Cmd:            "ehrlogout",
-		PIDs:           m.appJob.PIDs(),
-		EHRType:        m.cfg.EHR.Type,
-		WindowTitle:    m.cfg.EHR.WindowTitle,
-		WindowClass:    m.cfg.EHR.WindowClass,
-		LoginDialog:    m.cfg.EHR.LoginDialog,
-		PassField:      m.cfg.EHR.PassField,
-		PassID:         m.cfg.EHR.PassID,
-		LogoutButton:   m.cfg.EHR.LogoutButton,
-		LogoutID:       m.cfg.EHR.LogoutID,
-		LogoutShortcut: m.cfg.EHR.LogoutShortcut,
-		LogoutURL:      m.cfg.EHR.LogoutURL,
-		JABDLL:         m.cfg.EHR.DLLPath,
-		TimeoutMs:      15000,
+	ecfg := m.cfg.EHR
+	ecfg.AllowedPIDs = m.appJob.PIDs()
+	req := ehrWorkerRequest{
+		Action:    "logout",
+		Config:    ecfg,
+		TimeoutMs: 15000,
 	}
 	logf("EHR SSO: requesting logout")
-	if err := m.hub.Send(cmd, 25*time.Second); err != nil {
+	if err := m.runEHRWorker(req, 25*time.Second); err != nil {
 		logf("EHR SSO logout error: %v", err)
 		return err
 	}
@@ -1112,20 +1107,21 @@ func (m *Machine) mapDrives(user, pass string) {
 	}
 }
 
-// startExplorer launches native explorer.exe on the Default desktop.
-// The G: and U: network drives are already mapped with the active nurse's credentials.
+// startExplorer launches native explorer.exe on the Default desktop under the
+// normal user token so Explorer and apps launched from it do not inherit the
+// helper's restricted TokenDefaultDacl. G: and U: are mapped in the same session.
 func (m *Machine) startExplorer() {
 	shareTarget := m.cfg.Share
 	if shareTarget == "" {
 		shareTarget = `::{20D04FE0-3AEA-1069-A2D8-08002B30309D}`
 	}
-	cmd := helperCmd{
-		Cmd:   "openexplorer",
-		Share: shareTarget,
+	explorerExe := windowsExe("explorer.exe")
+	pid, err := m.sp.Start(nil, explorerExe, []string{shareTarget}, "Default")
+	if err != nil {
+		logf("startExplorer %s: %v", explorerExe, err)
+		return
 	}
-	if err := m.hub.Send(cmd, 5*time.Second); err != nil {
-		logf("send openexplorer to helper: %v", err)
-	}
+	logf("launched Explorer (PID %d) for %s", pid, shareTarget)
 }
 
 func (m *Machine) closeExplorer() {
