@@ -4,6 +4,8 @@
     Restricts standard users (BUILTIN\Users, S-1-5-32-545) to signed/installed binaries
     under %PROGRAMFILES% and %WINDIR%, while explicitly denying user-writable subdirectories
     under %WINDIR% and blocking execution from G:, U:, Downloads, Temp, and UNC paths.
+    Scope: covers Exe and Script rule collections only (does not cover Dll, Msi, or Appx;
+    profile those per workstation in AuditOnly mode before adding rules).
     Apply in AuditOnly mode first before switching to Enforce.
   -->
   <RuleCollection Type="Exe" EnforcementMode="AuditOnly">

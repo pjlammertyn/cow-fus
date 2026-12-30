@@ -7,7 +7,7 @@
 //
 // Usage:
 //
-//	ehr-sso-poc.exe -user plamme3 -pass "MyPassword"
+//	EHR_POC_PASS=<password> ehr-sso-poc.exe -user plamme3
 //	ehr-sso-poc.exe -config C:\ProgramData\cow-fus\cow-fus.toml -type wpf -user alice
 package main
 
@@ -15,6 +15,7 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -22,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/windows"
 
 	"cow-fus/internal/ehr"
 )
@@ -173,12 +176,31 @@ func parseTOMLValue(raw string) (string, error) {
 	return raw, nil
 }
 
+func readPasswordPrompt() (string, error) {
+	h := windows.Handle(os.Stdin.Fd())
+	var mode uint32
+	if err := windows.GetConsoleMode(h, &mode); err == nil {
+		fmt.Fprint(os.Stderr, "Password: ")
+		noEcho := mode &^ windows.ENABLE_ECHO_INPUT
+		if setErr := windows.SetConsoleMode(h, noEcho); setErr == nil {
+			defer func() {
+				_ = windows.SetConsoleMode(h, mode)
+				fmt.Fprintln(os.Stderr)
+			}()
+		}
+	}
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
 func main() {
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
 
 	cfgPath := flag.String("config", "", "Path to cow-fus.toml (default: auto-discover in current dir, exe dir, or ProgramData\\cow-fus)")
 	user := flag.String("user", "", "KWS username (or pass as 1st positional arg)")
-	pass := flag.String("pass", "", "KWS password (or pass as 2nd positional arg)")
 	appFlag := flag.String("app", "", "Override EHR command line from cow-fus.toml")
 	jnlpURL := flag.String("url", "", "Optional extra URL/argument to pass to the EHR launcher")
 	ehrType := flag.String("type", "", "Override ehr_type (jab, wpf, uia, browser, win32, keys, auto)")
@@ -204,23 +226,30 @@ func main() {
 
 	if *user == "" && flag.NArg() >= 1 {
 		*user = flag.Arg(0)
+		if flag.NArg() > 1 {
+			fmt.Fprintln(os.Stderr, "Error: unexpected positional arguments; do not pass passwords on the command line (use EHR_POC_PASS or interactive prompt).")
+			os.Exit(2)
+		}
+	} else if flag.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "Error: unexpected positional arguments; do not pass passwords on the command line (use EHR_POC_PASS or interactive prompt).")
+		os.Exit(2)
 	}
-	cliPassSupplied := *pass != "" || flag.NArg() >= 2
-	if *pass == "" && flag.NArg() >= 2 {
-		*pass = flag.Arg(1)
+	password := os.Getenv("EHR_POC_PASS")
+	_ = os.Unsetenv("EHR_POC_PASS")
+	if password == "" {
+		password = os.Getenv("KWS_POC_PASS")
 	}
-	if *pass == "" {
-		*pass = os.Getenv("EHR_POC_PASS")
+	_ = os.Unsetenv("KWS_POC_PASS")
+	if *user != "" && password == "" {
+		var err error
+		password, err = readPasswordPrompt()
+		if err != nil {
+			log.Fatalf("Failed to read password: %v", err)
+		}
 	}
-	if *pass == "" {
-		*pass = os.Getenv("KWS_POC_PASS")
-	}
-	if cliPassSupplied {
-		log.Printf("WARNING: password supplied via CLI argument (prefer EHR_POC_PASS env var to avoid process list exposure)")
-	}
-	if *user == "" || *pass == "" {
-		fmt.Fprintf(os.Stderr, "Usage: %s [-config cow-fus.toml] -user <ehr_user> [-pass <password>] [flags]\n", os.Args[0])
-		fmt.Fprintf(os.Stderr, "   or: EHR_POC_PASS=<password> %s [-config cow-fus.toml] -user <ehr_user>\n\n", os.Args[0])
+	if *user == "" || password == "" {
+		fmt.Fprintf(os.Stderr, "Usage: %s [-config cow-fus.toml] -user <ehr_user> [flags]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "   Password is read from EHR_POC_PASS (or interactive prompt / stdin).\n\n")
 		flag.PrintDefaults()
 		os.Exit(2)
 	}
@@ -356,7 +385,7 @@ func main() {
 		}
 
 		log.Printf("=== Cycle %d: Logging into EHR as %q ===", cycle, *user)
-		if err := client.Login(0, pc.EHR, *user, *pass, 20*time.Second); err != nil {
+		if err := client.Login(0, pc.EHR, *user, password, 20*time.Second); err != nil {
 			log.Printf("Cycle %d: login failed: %v (retrying in 5s...)", cycle, err)
 			time.Sleep(5 * time.Second)
 			continue

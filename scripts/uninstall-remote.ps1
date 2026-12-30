@@ -26,6 +26,7 @@ param(
 
     [switch]$KeepData,
     [switch]$RevertHardening,
+    [switch]$ForceClearAllLocalAppLocker,
     [switch]$SkipReboot,
     [switch]$UseSSL,
     [string]$KioskUser = "CowKiosk",
@@ -42,7 +43,7 @@ if ($LockUser -and (($LockUser -in @(".", "..")) -or ($LockUser -notmatch '^[a-z
 }
 
 $UninstallBlock = {
-    param($KeepDataFlag, $RevertHardeningFlag, $User, $LockAccount)
+    param($KeepDataFlag, $RevertHardeningFlag, $ForceClearAppLockerFlag, $User, $LockAccount)
     $ErrorActionPreference = "Stop"
 
     $BinDirs  = @("C:\Program Files\cow-fus")
@@ -79,6 +80,30 @@ $UninstallBlock = {
         Get-Process -Name $proc -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     }
     Start-Sleep -Milliseconds 500
+
+    # 2.5 Optionally revert AppLocker policy BEFORE removing C:\ProgramData\cow-fus
+    # so the saved pre-cow-fus backup XML is still available to restore.
+    if ($RevertHardeningFlag) {
+        $backupPol = "C:\ProgramData\cow-fus\applocker-backup.xml"
+        if (Test-Path $backupPol) {
+            Write-Host "[$env:COMPUTERNAME] Restoring previous local AppLocker policy from '$backupPol'..." -ForegroundColor Cyan
+            Set-AppLockerPolicy -XmlPolicy $backupPol
+            Remove-Item -Path $backupPol -Force -ErrorAction SilentlyContinue
+            Write-Host "[$env:COMPUTERNAME] Previous local AppLocker policy restored." -ForegroundColor Green
+        } elseif ($ForceClearAppLockerFlag) {
+            Write-Warning "[$env:COMPUTERNAME] No backup found at '$backupPol'; clearing ALL local AppLocker rules globally (-ForceClearAllLocalAppLocker)."
+            $tmpPol = Join-Path ([System.IO.Path]::GetTempPath()) ("cow-fus-applocker-revert-" + [Guid]::NewGuid().ToString("N") + ".xml")
+            try {
+                [System.IO.File]::WriteAllText($tmpPol, '<AppLockerPolicy Version="1" />', (New-Object System.Text.UTF8Encoding($false)))
+                Set-AppLockerPolicy -XmlPolicy $tmpPol -ErrorAction SilentlyContinue
+                Write-Host "[$env:COMPUTERNAME] AppLocker policy cleared globally." -ForegroundColor Green
+            } finally {
+                Remove-Item -Path $tmpPol -Force -ErrorAction SilentlyContinue
+            }
+        } else {
+            Write-Warning "[$env:COMPUTERNAME] AppLocker backup not found at '$backupPol'; skipping AppLocker revert to avoid clearing unrelated local rules. Re-run with -ForceClearAllLocalAppLocker to wipe all local AppLocker rules globally."
+        }
+    }
 
     # 3. Remove installation and data directories
     foreach ($bDir in $BinDirs) {
@@ -131,19 +156,6 @@ $UninstallBlock = {
             Remove-ItemProperty -Path "$uRoot\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -Name $val -ErrorAction SilentlyContinue
         }
         Remove-ItemProperty -Path "$uRoot\Software\Policies\Microsoft\Windows\System" -Name "DisableChangePassword" -ErrorAction SilentlyContinue
-    }
-
-    # 4.5 Optionally revert AppLocker hardening policy
-    if ($RevertHardeningFlag) {
-        Write-Host "[$env:COMPUTERNAME] Clearing AppLocker policy (-RevertHardening)..." -ForegroundColor Cyan
-        $tmpPol = Join-Path ([System.IO.Path]::GetTempPath()) ("cow-fus-applocker-revert-" + [Guid]::NewGuid().ToString("N") + ".xml")
-        try {
-            [System.IO.File]::WriteAllText($tmpPol, '<AppLockerPolicy Version="1" />', (New-Object System.Text.UTF8Encoding($false)))
-            Set-AppLockerPolicy -XmlPolicy $tmpPol -ErrorAction SilentlyContinue
-            Write-Host "[$env:COMPUTERNAME] AppLocker policy cleared." -ForegroundColor Green
-        } finally {
-            Remove-Item -Path $tmpPol -Force -ErrorAction SilentlyContinue
-        }
     }
 
     # 5. Always disable Windows Autologon (Winlogon registry + LSA DefaultPassword secret)
@@ -255,7 +267,7 @@ public static class Win32LsaClear {
 foreach ($Target in $ComputerName) {
     if ($Target -in @("localhost", "127.0.0.1", ".", $env:COMPUTERNAME)) {
         Write-Host "`n=== Uninstalling cow-fus locally ($env:COMPUTERNAME) ===" -ForegroundColor Cyan
-        & $UninstallBlock $KeepData.IsPresent $RevertHardening.IsPresent $KioskUser $LockUser
+        & $UninstallBlock $KeepData.IsPresent $RevertHardening.IsPresent $ForceClearAllLocalAppLocker.IsPresent $KioskUser $LockUser
     } else {
         Write-Host "`n=== Uninstalling cow-fus from $Target ===" -ForegroundColor Cyan
         $SessParams = @{ ComputerName = $Target }
@@ -269,7 +281,7 @@ foreach ($Target in $ComputerName) {
         }
         $Session = New-PSSession @SessParams
         try {
-            Invoke-Command -Session $Session -ScriptBlock $UninstallBlock -ArgumentList $KeepData.IsPresent, $RevertHardening.IsPresent, $KioskUser, $LockUser
+            Invoke-Command -Session $Session -ScriptBlock $UninstallBlock -ArgumentList $KeepData.IsPresent, $RevertHardening.IsPresent, $ForceClearAllLocalAppLocker.IsPresent, $KioskUser, $LockUser
             if (-not $SkipReboot) {
                 Invoke-Command -Session $Session -ScriptBlock {
                     Write-Host "[$env:COMPUTERNAME] Rebooting remote computer..." -ForegroundColor Cyan

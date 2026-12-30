@@ -45,6 +45,7 @@ param(
     [string]$LockUser = "CowLockUI",
     [ValidateSet("None", "AuditOnly", "Enforce")]
     [string]$AppLockerMode = "None",
+    [switch]$ReplaceAppLockerPolicy,
     [switch]$LocalBuild,
 
     [switch]$Windowed,
@@ -595,9 +596,9 @@ public static class Win32LsaAutologonSecure {
                 throw "AppLocker policy template not found: $policyFile"
             }
             $policyXml = Get-Content -Path $policyFile -Raw -Encoding UTF8
-            Write-Host "[$Target] Applying kiosk AppLocker policy (Mode=$AppLockerMode)..." -ForegroundColor Cyan
-            Invoke-Command -Session $Session -ArgumentList $policyXml, $AppLockerMode -ScriptBlock {
-                param($xmlText, $mode)
+            Write-Host "[$Target] Applying kiosk AppLocker policy (Mode=$AppLockerMode, Merge=$(-not $ReplaceAppLockerPolicy.IsPresent))..." -ForegroundColor Cyan
+            Invoke-Command -Session $Session -ArgumentList $policyXml, $AppLockerMode, $ReplaceAppLockerPolicy.IsPresent -ScriptBlock {
+                param($xmlText, $mode, $replaceExisting)
                 $ErrorActionPreference = "Stop"
                 $xml = New-Object System.Xml.XmlDocument
                 $xml.LoadXml($xmlText)
@@ -607,10 +608,28 @@ public static class Win32LsaAutologonSecure {
                 }
                 Set-Service -Name "AppIDSvc" -StartupType Automatic -ErrorAction SilentlyContinue
                 Start-Service -Name "AppIDSvc" -ErrorAction SilentlyContinue
+
+                $backupPath = "C:\ProgramData\cow-fus\applocker-backup.xml"
+                if (-not (Test-Path $backupPath)) {
+                    $backupDir = Split-Path -Path $backupPath -Parent
+                    New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+                    $existingXml = Get-AppLockerPolicy -Local -Xml -ErrorAction SilentlyContinue
+                    if ([string]::IsNullOrWhiteSpace($existingXml)) {
+                        $existingXml = '<AppLockerPolicy Version="1" />'
+                    }
+                    [System.IO.File]::WriteAllText($backupPath, $existingXml, (New-Object System.Text.UTF8Encoding($false)))
+                    icacls $backupPath /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
+                    Write-Host "[$env:COMPUTERNAME] Backed up previous local AppLocker policy to '$backupPath'." -ForegroundColor Cyan
+                }
+
                 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("cow-fus-applocker-" + [Guid]::NewGuid().ToString("N") + ".xml")
                 try {
                     $xml.Save($tmp)
-                    Set-AppLockerPolicy -XmlPolicy $tmp
+                    if ($replaceExisting) {
+                        Set-AppLockerPolicy -XmlPolicy $tmp
+                    } else {
+                        Set-AppLockerPolicy -XmlPolicy $tmp -Merge
+                    }
                 } finally {
                     Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
                 }
